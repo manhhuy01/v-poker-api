@@ -236,4 +236,72 @@ describe('game reset poker log', () => {
 
 
   });
+
+  test('undo preflop refunds blinds and keeps dealer button, finished hand rotates it', async () => {
+    const seat = () => ({});
+    game.setData({
+      setting: { smallBlind: 1 },
+      players: [],
+      position: { 1: seat(), 2: seat(), 3: seat(), 4: seat(), 5: seat(), 6: seat(), 7: seat(), 8: seat(), 9: seat() },
+      table: { start: false, finish: false, pot: [{ users: [], balance: 0, isHavePlayerAllIn: false }], actions: [] },
+      cards: [],
+    });
+    await game.reset(); // bàn trống: chỉ để nạp lại bộ bài đầy đủ
+    ['a', 'b', 'c'].forEach((userName, i) => {
+      game.addPlayer({ userName, userId: i + 1, balance: 100 });
+      game.joinTable({ userName, position: i + 1 });
+    });
+    const names = () => [1, 2, 3].map(p => game.getData().position[p].namePos);
+    const balances = () => [1, 2, 3].map(p => game.getData().position[p].user.accBalance);
+
+    const before = names();
+    expect(game.startGame().error).toBeUndefined();
+    expect(balances()).toEqual([100, 99, 98]);
+
+    await game.reset();
+    expect(balances()).toEqual([100, 100, 100]);
+    expect(names()).toEqual(before);
+    expect(db.updateBalance).not.toHaveBeenCalled();
+
+    // ván chơi lại vẫn đúng vị trí blind như cũ
+    expect(game.startGame().error).toBeUndefined();
+    expect(balances()).toEqual([100, 99, 98]);
+
+    // ván đã kết thúc thì nút dealer chuyển sang ghế kế tiếp
+    game.getData().table.finish = true;
+    await game.reset();
+    expect(game.getData().position[2].namePos).toEqual('D');
+  });
+
+  test('bấm bắt đầu 2 lần: không chia thêm bài, không trừ blind lần 2, thu hồi vẫn hoàn đủ', async () => {
+    const seat = () => ({});
+    game.setData({
+      setting: { smallBlind: 1 },
+      players: [],
+      position: { 1: seat(), 2: seat(), 3: seat(), 4: seat(), 5: seat(), 6: seat(), 7: seat(), 8: seat(), 9: seat() },
+      table: { start: false, finish: false, pot: [{ users: [], balance: 0, isHavePlayerAllIn: false }], actions: [] },
+      cards: [],
+    });
+    await game.reset(); // nạp lại bộ bài đầy đủ
+    ['a', 'b', 'c'].forEach((userName, i) => {
+      game.addPlayer({ userName, userId: i + 1, balance: 100 });
+      game.joinTable({ userName, position: i + 1 });
+    });
+    const seats = () => [1, 2, 3].map(p => game.getData().position[p]);
+
+    expect(game.startGame().error).toBeUndefined();
+    const deckLeft = game.getData().cards.length;
+    const dealt = seats().map(s => [...s.cards]);
+
+    expect(game.startGame().error).toBeDefined();
+    expect(game.preFlop().error).toBeDefined();
+
+    expect(seats().map(s => s.cards)).toEqual(dealt);
+    expect(seats().every(s => s.cards.length === 2)).toBe(true);
+    expect(game.getData().cards.length).toEqual(deckLeft);
+    expect(seats().map(s => s.user.accBalance)).toEqual([100, 99, 98]);
+
+    await game.reset();
+    expect(seats().map(s => s.user.accBalance)).toEqual([100, 100, 100]);
+  });
 })

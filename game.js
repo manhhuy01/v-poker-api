@@ -459,6 +459,11 @@ const resetPositionActions = () => {
 }
 
 const startGame = () => {
+  // Chặn bắt đầu lần 2 (vd FE bấm đúp): nếu không sẽ trừ blind lần nữa, chia thêm 2 lá
+  // và ghi đè startBalance bằng số dư đã trừ blind -> thu hồi không hoàn được blind.
+  if (data.table.start) {
+    return { error: 'Ván đã bắt đầu rồi' }
+  }
   [1, 2, 3, 4, 5].forEach(() => {
     data.cards = utils.shuffle(data.cards);
   })
@@ -530,6 +535,10 @@ const preFlop = () => {
 
   if (data.table.finish) {
     return { error: 'Ván đã kết thúc' }
+  }
+
+  if (data.table.preFlop) {
+    return { error: 'Đã chia bài rồi' }
   }
 
   const positionPlayings = Object.keys(data.position).filter(p => data.position[p].user && data.position[p].isPlaying);
@@ -1096,8 +1105,11 @@ const reset = async () => {
     pokerLogId = rs?.data || null;
   }
 
+  // Thu hồi ván đang chơi dở (đã bắt đầu, chưa kết thúc): ván bị huỷ nên giữ nguyên
+  // nút dealer, ván chơi lại phải đúng D/SB/BB như cũ. Chỉ chuyển nút khi ván đã xong.
+  const isUndoHand = !!data.table.start && !data.table.finish;
   let dealerPosition = Object.keys(data.position).find(p => data.position[p].namePos == 'D');
-  if (dealerPosition) {
+  if (dealerPosition && !isUndoHand) {
     const nextDealerPosition = findNextPosition({ position: dealerPosition });
     data.position[dealerPosition].namePos = ''
     data.position[nextDealerPosition].namePos = 'D'

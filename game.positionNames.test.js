@@ -222,7 +222,22 @@ describe('game position names', () => {
 
     await game.reset()
 
-    // ván sau: nút sang ghế 2, còn 5 người nên có D, SB, BB, UTG, CO
+    // thu hồi ván chưa kết thúc: nút giữ ở ghế 1, tên vị trí tính lại cho 5 người còn lại
+    expect(namePosOfSeats(game.getData().position)).toEqual({
+      1: 'D',
+      2: 'SB',
+      4: 'BB',
+      5: 'UTG',
+      6: 'CO',
+    })
+
+    // ván kết thúc rồi reset thì nút mới sang ghế 2
+    Object.values(game.getData().position).forEach((position) => {
+      if (position.user) position.isPlaying = true
+    })
+    game.getData().table.start = true
+    game.getData().table.finish = true
+    await game.reset()
     expect(namePosOfSeats(game.getData().position)).toEqual({
       2: 'D',
       4: 'SB',
