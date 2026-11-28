@@ -46,24 +46,30 @@ app.post('/game/updateSetting', auth.decryptToken, game.authDealer, (req, res) =
   return res.send({})
 })
 
-app.post('/game/updateProfile', auth.decryptToken, game.authDealer, (req, res, next) => {
+app.post('/game/updateProfile', auth.decryptToken, game.authDealer, async (req, res, next) => {
   if (!req?.user?.isDealer && req.user.userName !== req.body.userName) {
     return res.sendStatus(401);
   }
   if (!req.body.userName || Number.isNaN(+req.body.accBalance) || req.body.accBalance < 0) {
     return res.sendStatus(400)
   }
-  game.updateProfile(req.body)
+  const rs = await game.updateProfile(req.body)
+  if (rs?.error) {
+    return res.sendStatus(rs.status || 500)
+  }
   socket.updateAllPlayer();
   res.send({})
   next();
 })
 
-app.post('/game/resetBalanceAllPlayers', auth.decryptToken, game.authDealer, (req, res) => {
+app.post('/game/resetBalanceAllPlayers', auth.decryptToken, game.authDealer, async (req, res) => {
   if (!req?.user?.isDealer) {
     return res.sendStatus(401);
   }
-  game.resetBalanceAllPlayers();
+  const rs = await game.resetBalanceAllPlayers();
+  if (rs?.error) {
+    return res.sendStatus(500)
+  }
   socket.updateAllPlayer();
   res.send({})
 })

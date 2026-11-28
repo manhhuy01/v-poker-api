@@ -191,18 +191,26 @@ const updateProfile = async ({ userName, accBalance }) => {
   let player = data.players.find(x => x.userName === userName)
   if (!player) {
     console.log('update profile err no player')
-    return;
+    return { error: 'Không tìm thấy người chơi', status: 404 };
   }
-  const oldBalance = player.accBalance;
-  if (oldBalance > accBalance) {
-    db.logTransaction({ userId: player.userId, amount: oldBalance - accBalance, type: 'withdraw', balanceAfter: accBalance });
-  } else if (oldBalance < accBalance) {
-    db.logTransaction({ userId: player.userId, amount: accBalance - oldBalance, type: 'deposit', balanceAfter: accBalance });
-  } else if (accBalance == 0) {
-    db.logTransaction({ userId: player.userId, amount: 0, type: 'withdraw', balanceAfter: accBalance });
+  const newBalance = +accBalance;
+  // Update balance + ghi transaction_log trong 1 DB transaction; amount/type tính từ
+  // balance trong DB. Chỉ cập nhật bộ nhớ khi DB đã thành công.
+  const rs = await db.setBalanceWithLog({ userName, balance: newBalance });
+  if (rs?.error) {
+    console.log('update profile err db', rs.error);
+    return { error: rs.error };
   }
-  player.accBalance = accBalance;
-  await db.updateBalance({ balance: accBalance, userName });
+  const oldBalance = player.accBalance || 0;
+  const delta = newBalance - oldBalance;
+  // Nạp/rút giữa ván: dời startBalance theo cùng delta để reset() vẫn log win/lose của
+  // ván đúng và thu hồi ván (undo) trả về đúng số dư đã nạp/rút.
+  const isSeated = Object.values(data.position).some(x => x?.user?.userName === userName);
+  if (delta !== 0 && isSeated && data.table.start && player.startBalance !== undefined) {
+    player.startBalance += delta;
+  }
+  player.accBalance = newBalance;
+  return {};
 }
 
 const getAllPlayers = () => data.players;
@@ -1211,11 +1219,15 @@ const playerTip = ({ tip, userName }) => {
   return {}
 }
 
-const resetBalanceAllPlayers = () => {
-  db.resetBalanceAllPlayers();
+const resetBalanceAllPlayers = async () => {
+  const rs = await db.resetBalanceAllPlayers();
+  if (rs?.error) {
+    return { error: rs.error };
+  }
   Object.keys(data.players).forEach(p => {
     data.players[p].accBalance = 0;
   })
+  return {};
 }
 
 module.exports = {
