@@ -299,32 +299,105 @@ const getPokerLogById = async ({ pokerLogId }) => {
   return { error, data };
 }
 
-const resetBalanceAllPlayers = async () => {
-  const client = new Client(dbConfig)
-  await client.connect();
-  let error = null;
-  try {
-    const query = `
-      WITH updated AS (
-        UPDATE accounts
+// Câu SQL reset toàn bộ balance về 0 và ghi log withdraw với số dư CŨ.
+// UPDATE ... RETURNING trả về giá trị mới (0) nên phải lấy số dư cũ từ CTE khoá FOR UPDATE.
+const RESET_BALANCE_ALL_PLAYERS_SQL = `
+      WITH old AS (
+        SELECT id, balance FROM accounts FOR UPDATE
+      ),
+      updated AS (
+        UPDATE accounts a
         SET balance = 0
-        RETURNING id, balance as old_balance
+        FROM old
+        WHERE a.id = old.id
+        RETURNING a.id, COALESCE(old.balance, 0) AS old_balance
       )
       INSERT INTO transaction_log (user_id, amount, type, balance_after)
       SELECT id, old_balance, 'withdraw', 0
       FROM updated;
     `;
-    await client.query(query);
+
+const resetBalanceAllPlayers = async () => {
+  const client = new Client(dbConfig)
+  let error = null;
+  try {
+    await client.connect();
+    await client.query(RESET_BALANCE_ALL_PLAYERS_SQL);
   } catch (err) {
     console.log('resetBalanceAllPlayers error:', err)
     error = err;
   } finally {
-    await client.end();
+    await client.end().catch(() => {});
   }
   return { error };
 }
 
+// Xác định loại giao dịch theo chênh lệch giữa balance mới và balance trong DB.
+// - tăng: deposit, giảm: withdraw
+// - không đổi: 'set' (amount 0), riêng 0 -> 0 vẫn ghi withdraw 0 vì report dùng
+//   balance_after = 0 làm mốc đầu kỳ của mỗi user.
+const getTransactionType = ({ oldBalance, newBalance }) => {
+  if (newBalance > oldBalance) return 'deposit';
+  if (newBalance < oldBalance) return 'withdraw';
+  if (newBalance === 0) return 'withdraw';
+  return 'set';
+}
 
+// Cập nhật balance + ghi transaction_log trong cùng một DB transaction.
+// amount/type tính từ balance trong DB (khoá FOR UPDATE), không dùng số trong bộ nhớ.
+//
+// inHandOffset: dùng khi player đang trong ván. Giữa ván DB vẫn giữ số dư đầu ván
+// (tiền cược chỉ được ghi xuống DB ở reset()), nên số dư thật = DB + inHandOffset với
+// inHandOffset = accBalance - startBalance (trong bộ nhớ). Khi đó:
+//   amount = |balance - (DB + inHandOffset)|
+//   DB mới = balance - inHandOffset = DB + delta  (= startBalance mới; reset() ghi đè sau)
+// Ngoài ván inHandOffset = 0 -> dùng thẳng DB balance.
+const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
+  const client = new Client(dbConfig)
+  let error = null;
+  let data = null;
+  let inTransaction = false;
+  try {
+    const targetBalance = +balance;
+    const offset = +inHandOffset || 0;
+    if (!Number.isFinite(targetBalance) || !Number.isFinite(offset)) {
+      throw new Error(`setBalanceWithLog: balance không hợp lệ (${balance}, ${inHandOffset})`);
+    }
+    await client.connect();
+    await client.query('BEGIN');
+    inTransaction = true;
+    const res = await client.query(
+      'SELECT id, balance FROM accounts WHERE username = $1 FOR UPDATE',
+      [userName]
+    );
+    if (!res.rows.length) {
+      throw new Error(`setBalanceWithLog: user không tồn tại (${userName})`);
+    }
+    const userId = res.rows[0].id;
+    const oldBalance = +res.rows[0].balance || 0;
+    const delta = targetBalance - (oldBalance + offset);
+    const newBalance = oldBalance + delta;
+    const amount = Math.abs(delta);
+    const type = getTransactionType({ oldBalance, newBalance });
+    await client.query('UPDATE accounts SET balance = $1 WHERE id = $2', [newBalance, userId]);
+    await client.query(
+      'INSERT INTO transaction_log (user_id, amount, type, balance_after) VALUES ($1, $2, $3, $4)',
+      [userId, amount, type, newBalance]
+    );
+    await client.query('COMMIT');
+    inTransaction = false;
+    data = { userId, oldBalance, balance: newBalance, amount, type };
+  } catch (err) {
+    console.log('setBalanceWithLog error:', err)
+    error = err;
+    if (inTransaction) {
+      await client.query('ROLLBACK').catch((e) => console.log('setBalanceWithLog rollback error:', e));
+    }
+  } finally {
+    await client.end().catch(() => {});
+  }
+  return { error, data };
+}
 
 module.exports = {
   createUser,
@@ -339,4 +412,7 @@ module.exports = {
   getUserGameLogs,
   getPokerLogById,
   resetBalanceAllPlayers,
+  setBalanceWithLog,
+  getTransactionType,
+  RESET_BALANCE_ALL_PLAYERS_SQL,
 }
