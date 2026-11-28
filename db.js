@@ -345,15 +345,23 @@ const getTransactionType = ({ oldBalance, newBalance }) => {
 
 // Cập nhật balance + ghi transaction_log trong cùng một DB transaction.
 // amount/type tính từ balance trong DB (khoá FOR UPDATE), không dùng số trong bộ nhớ.
-const setBalanceWithLog = async ({ userName, balance }) => {
+//
+// inHandOffset: dùng khi player đang trong ván. Giữa ván DB vẫn giữ số dư đầu ván
+// (tiền cược chỉ được ghi xuống DB ở reset()), nên số dư thật = DB + inHandOffset với
+// inHandOffset = accBalance - startBalance (trong bộ nhớ). Khi đó:
+//   amount = |balance - (DB + inHandOffset)|
+//   DB mới = balance - inHandOffset = DB + delta  (= startBalance mới; reset() ghi đè sau)
+// Ngoài ván inHandOffset = 0 -> dùng thẳng DB balance.
+const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
   const client = new Client(dbConfig)
   let error = null;
   let data = null;
   let inTransaction = false;
   try {
-    const newBalance = +balance;
-    if (!Number.isFinite(newBalance)) {
-      throw new Error(`setBalanceWithLog: balance không hợp lệ (${balance})`);
+    const targetBalance = +balance;
+    const offset = +inHandOffset || 0;
+    if (!Number.isFinite(targetBalance) || !Number.isFinite(offset)) {
+      throw new Error(`setBalanceWithLog: balance không hợp lệ (${balance}, ${inHandOffset})`);
     }
     await client.connect();
     await client.query('BEGIN');
@@ -367,7 +375,9 @@ const setBalanceWithLog = async ({ userName, balance }) => {
     }
     const userId = res.rows[0].id;
     const oldBalance = +res.rows[0].balance || 0;
-    const amount = Math.abs(newBalance - oldBalance);
+    const delta = targetBalance - (oldBalance + offset);
+    const newBalance = oldBalance + delta;
+    const amount = Math.abs(delta);
     const type = getTransactionType({ oldBalance, newBalance });
     await client.query('UPDATE accounts SET balance = $1 WHERE id = $2', [newBalance, userId]);
     await client.query(

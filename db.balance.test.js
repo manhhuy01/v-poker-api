@@ -72,6 +72,22 @@ describe('db.setBalanceWithLog', () => {
     expect(insertCall()[1]).toEqual([7, 0, 'withdraw', 0]);
   });
 
+  test('mid-hand: amount uses DB balance adjusted by in-hand offset', async () => {
+    // đầu ván 20 (DB 20), all-in -> bộ nhớ 0, offset = 0 - 20 = -20; dealer set 20
+    setupAccount('20');
+    const rs = await db.setBalanceWithLog({ userName: 'daodaobao', balance: 20, inHandOffset: -20 });
+    expect(rs.error).toBeNull();
+    const update = mockQuery.mock.calls.find(([sql]) => /UPDATE accounts SET balance/.test(sql));
+    expect(update[1]).toEqual([40, 7]);
+    expect(insertCall()[1]).toEqual([7, 20, 'deposit', 40]);
+  });
+
+  test('mid-hand: no real change logs set 0 without touching DB value', async () => {
+    setupAccount('20');
+    await db.setBalanceWithLog({ userName: 'daodaobao', balance: 0, inHandOffset: -20 });
+    expect(insertCall()[1]).toEqual([7, 0, 'set', 20]);
+  });
+
   test('rolls back and returns error when insert fails', async () => {
     mockQuery.mockImplementation(async (sql) => {
       if (/^SELECT id, balance FROM accounts/.test(sql)) return { rows: [{ id: 7, balance: '10' }] };

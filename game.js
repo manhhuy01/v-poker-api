@@ -194,22 +194,26 @@ const updateProfile = async ({ userName, accBalance }) => {
     return { error: 'Không tìm thấy người chơi', status: 404 };
   }
   const newBalance = +accBalance;
+  // Đang trong ván (đã start, chưa reset): DB vẫn giữ số dư đầu ván, tiền cược chỉ được
+  // ghi xuống DB ở reset(). Phải truyền phần chênh trong ván để DB tính đúng amount.
+  const isSeated = Object.values(data.position).some(x => x?.user?.userName === userName);
+  const isInHand = !!(isSeated && data.table.start && player.startBalance !== undefined);
+  const inHandOffset = isInHand ? (player.accBalance || 0) - player.startBalance : 0;
+  // delta chốt trước khi await để bộ nhớ dịch đúng bằng phần DB đã ghi.
+  const delta = newBalance - (player.accBalance || 0);
   // Update balance + ghi transaction_log trong 1 DB transaction; amount/type tính từ
   // balance trong DB. Chỉ cập nhật bộ nhớ khi DB đã thành công.
-  const rs = await db.setBalanceWithLog({ userName, balance: newBalance });
+  const rs = await db.setBalanceWithLog({ userName, balance: newBalance, inHandOffset });
   if (rs?.error) {
     console.log('update profile err db', rs.error);
     return { error: rs.error };
   }
-  const oldBalance = player.accBalance || 0;
-  const delta = newBalance - oldBalance;
-  // Nạp/rút giữa ván: dời startBalance theo cùng delta để reset() vẫn log win/lose của
-  // ván đúng và thu hồi ván (undo) trả về đúng số dư đã nạp/rút.
-  const isSeated = Object.values(data.position).some(x => x?.user?.userName === userName);
-  if (delta !== 0 && isSeated && data.table.start && player.startBalance !== undefined) {
+  // Nạp/rút giữa ván: dời startBalance theo cùng delta (= số dư DB mới) để reset() vẫn
+  // log win/lose của ván đúng và thu hồi ván (undo) trả về đúng số dư đã nạp/rút.
+  if (isInHand && delta !== 0) {
     player.startBalance += delta;
   }
-  player.accBalance = newBalance;
+  player.accBalance = (player.accBalance || 0) + delta;
   return {};
 }
 

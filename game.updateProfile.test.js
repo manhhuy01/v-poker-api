@@ -50,7 +50,7 @@ describe('game.updateProfile', () => {
     game.setData({ setting: { smallBlind: 1 }, players: [a], position: emptyPositions(), table: baseTable(), cards: [] });
     const rs = await game.updateProfile({ userName: 'a', accBalance: 20 });
     expect(rs).toEqual({});
-    expect(db.setBalanceWithLog).toHaveBeenCalledWith({ userName: 'a', balance: 20 });
+    expect(db.setBalanceWithLog).toHaveBeenCalledWith({ userName: 'a', balance: 20, inHandOffset: 0 });
     expect(db.logTransaction).not.toHaveBeenCalled();
   });
 
@@ -74,14 +74,15 @@ describe('game.updateProfile', () => {
     console.log.mockRestore();
   });
 
-  test('outside a hand, startBalance is not shifted', async () => {
-    const a = { userName: 'a', userId: 1, accBalance: 20, startBalance: 20 };
+  test('outside a hand, startBalance is not shifted and no offset is passed', async () => {
+    const a = { userName: 'a', userId: 1, accBalance: 20, startBalance: 15 };
     const position = emptyPositions();
     position[1] = seat(a, { isPlaying: false });
     game.setData({ setting: { smallBlind: 1 }, players: [a], position, table: baseTable(), cards: [] });
     await game.updateProfile({ userName: 'a', accBalance: 40 });
+    expect(db.setBalanceWithLog).toHaveBeenCalledWith({ userName: 'a', balance: 40, inHandOffset: 0 });
     expect(a.accBalance).toBe(40);
-    expect(a.startBalance).toBe(20);
+    expect(a.startBalance).toBe(15);
   });
 
   test('deposit while all-in mid-hand keeps the lose row correct in reset()', async () => {
@@ -98,6 +99,7 @@ describe('game.updateProfile', () => {
 
     // dealer nạp 20 cho a khi a đang all-in
     await game.updateProfile({ userName: 'a', accBalance: 20 });
+    expect(db.setBalanceWithLog).toHaveBeenCalledWith({ userName: 'a', balance: 20, inHandOffset: -20 });
     expect(a.accBalance).toBe(20);
     expect(a.startBalance).toBe(40);
 
