@@ -6,9 +6,10 @@ const mockTransactionLog = [];
 const mockGameLog = [];
 
 jest.mock('pg', () => ({
-  Client: jest.fn().mockImplementation(() => ({
-    connect: jest.fn().mockResolvedValue(),
-    end: jest.fn().mockResolvedValue(),
+  Pool: jest.fn().mockImplementation(() => ({
+    on: jest.fn(),
+    connect: jest.fn(async () => ({
+    release: jest.fn(),
     query: jest.fn(async (sql, params = []) => {
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
       if (/^SELECT id, balance FROM accounts WHERE username/.test(sql)) {
@@ -36,6 +37,7 @@ jest.mock('pg', () => ({
       if (/^INSERT INTO poker_log/.test(sql)) return { rows: [{ id: 1042 }] };
       throw new Error('unexpected sql: ' + sql);
     }),
+    })),
   })),
 }));
 

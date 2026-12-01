@@ -69,3 +69,9 @@ describe('corsOptions.origin', () => {
     })
   })
 })
+
+describe('corsOptions.maxAge', () => {
+  test('cache preflight 24h để không phải OPTIONS lại mỗi request', () => {
+    expect(corsOptions.maxAge).toBe(86400)
+  })
+})

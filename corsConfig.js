@@ -36,6 +36,10 @@ const isOriginAllowed = (origin) => {
 
 const corsOptions = {
   credentials: true,
+  // Cho trình duyệt cache kết quả preflight (OPTIONS) 24h. Không có header này Chrome
+  // chỉ cache 5s, nên gần như mọi thao tác đều tốn thêm 1 round-trip OPTIONS.
+  // (Chrome tự giới hạn tối đa 2h, Firefox 24h.)
+  maxAge: 86400,
   origin: (origin, callback) => {
     if (isOriginAllowed(origin)) {
       callback(null, true)

@@ -1,12 +1,15 @@
 const mockQuery = jest.fn();
+// mockConnect = pool.connect() (mượn kết nối), mockEnd = client.release() (trả về pool)
 const mockConnect = jest.fn();
 const mockEnd = jest.fn();
 
 jest.mock('pg', () => ({
-  Client: jest.fn().mockImplementation(() => ({
-    connect: mockConnect,
-    query: mockQuery,
-    end: mockEnd,
+  Pool: jest.fn().mockImplementation(() => ({
+    on: jest.fn(),
+    connect: async () => {
+      await mockConnect();
+      return { query: mockQuery, release: mockEnd };
+    },
   })),
 }));
 
@@ -141,5 +144,36 @@ describe('db.resetBalanceAllPlayers', () => {
     const rs = await db.resetBalanceAllPlayers();
     expect(rs.error).toBeInstanceOf(Error);
     console.log.mockRestore();
+  });
+});
+
+describe('db pool', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockConnect.mockResolvedValue();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => console.log.mockRestore());
+
+  test('SQL error: connection is returned to the pool for reuse', async () => {
+    const err = Object.assign(new Error('dup'), { code: '23505' });
+    mockQuery.mockRejectedValue(err);
+    await db.logGame({ userId: 1, amount: 1, type: 'win', balanceAfter: 1 });
+    expect(mockEnd).toHaveBeenCalledTimes(1);
+    expect(mockEnd.mock.calls[0][0]).toBeUndefined();
+  });
+
+  test('connection-level error: connection is destroyed, not reused', async () => {
+    const err = Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+    mockQuery.mockRejectedValue(err);
+    await db.logGame({ userId: 1, amount: 1, type: 'win', balanceAfter: 1 });
+    expect(mockEnd).toHaveBeenCalledWith(true);
+  });
+
+  test('success: connection released normally', async () => {
+    mockQuery.mockResolvedValue({ rows: [] });
+    await db.updateBalance({ userName: 'a', balance: 1 });
+    expect(mockEnd).toHaveBeenCalledTimes(1);
+    expect(mockEnd.mock.calls[0][0]).toBeUndefined();
   });
 });
