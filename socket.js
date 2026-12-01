@@ -127,7 +127,10 @@ const notifyToAllPlayer = (data) => {
 
 const init = (http) => {
   io = require('socket.io')(http, {
-    cors: socketCorsOptions
+    cors: socketCorsOptions,
+    // Nén frame WebSocket (permessage-deflate) cho message >= 1KB: state bàn gửi mỗi
+    // thao tác ~3-11KB JSON, nén còn ~0.5-1KB -> nhanh hơn rõ trên mạng chậm (3G).
+    perMessageDeflate: { threshold: 1024 },
   });
 
   io.on("connection", async (socket) => {

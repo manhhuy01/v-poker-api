@@ -1,4 +1,4 @@
-const { Client } = require('pg')
+const { Pool } = require('pg')
 const bcrypt = require('bcrypt');
 const Cryptr = require('cryptr');
 const cryptr = new Cryptr('manhhuy-v-poker-keys');
@@ -29,8 +29,61 @@ if (connectionString) {
   console.log('db: dùng DATABASE_URL (bỏ qua DB_USER/DB_HOST/DB_DATABASE/DB_PASSWORD/DB_PORT)');
 }
 
+// Pool dùng chung cho cả process: trước đây mỗi query mở 1 kết nối mới (TCP + TLS +
+// auth tới Postgres) rồi đóng, tốn vài round-trip server -> DB cho mỗi lần gọi.
+// - max: số kết nối tối đa (DB_POOL_MAX, mặc định 5); vượt quá thì query xếp hàng chờ.
+// - idleTimeoutMillis: đóng kết nối rảnh sau 60s để DB (vd Neon) vẫn được autosuspend.
+// - connectionTimeoutMillis: không chờ vô hạn khi DB không phản hồi.
+const pool = new Pool({
+  ...dbConfig,
+  max: +process.env.DB_POOL_MAX || 5,
+  idleTimeoutMillis: 60000,
+  connectionTimeoutMillis: 10000,
+  keepAlive: true,
+});
+
+// Kết nối rảnh trong pool bị DB/mạng ngắt sẽ phát 'error' trên pool; không bắt thì
+// crash process. pg tự loại kết nối đó khỏi pool, chỉ cần log.
+pool.on('error', (err) => {
+  console.log('db pool error (kết nối rảnh bị ngắt):', err?.message || err);
+});
+
+// Lỗi SQL thật có SQLSTATE 5 ký tự (vd '23505'); lỗi khác (ECONNRESET, timeout...) là
+// lỗi kết nối -> không trả kết nối đó về pool nữa.
+const isConnectionError = (err) => !(err && typeof err.code === 'string' && /^[0-9A-Z]{5}$/.test(err.code));
+
+// Giữ nguyên kiểu dùng cũ (connect -> query -> end) nhưng lấy kết nối từ pool:
+// connect() mượn 1 kết nối, end() trả lại pool thay vì đóng. Một PooledClient giữ
+// đúng 1 kết nối nên BEGIN/COMMIT trong setBalanceWithLog vẫn chạy trên cùng kết nối.
+class PooledClient {
+  constructor() {
+    this.client = null;
+    this.broken = false;
+  }
+
+  async connect() {
+    this.client = await pool.connect();
+  }
+
+  async query(...args) {
+    if (!this.client) throw new Error('db: query trước khi connect()');
+    try {
+      return await this.client.query(...args);
+    } catch (err) {
+      if (isConnectionError(err)) this.broken = true;
+      throw err;
+    }
+  }
+
+  async end() {
+    const client = this.client;
+    this.client = null;
+    if (client) client.release(this.broken || undefined);
+  }
+}
+
 const createUser = async ({ userName, password }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let token;
@@ -48,7 +101,7 @@ const createUser = async ({ userName, password }) => {
 }
 
 const getUser = async ({ userName, password }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   try {
@@ -80,7 +133,7 @@ const getUser = async ({ userName, password }) => {
 }
 
 const getInfoAccount = async ({ userName }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   try {
@@ -108,7 +161,7 @@ const getInfoAccount = async ({ userName }) => {
 }
 
 const getAccountByUserName = async ({ userName }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let data = null;
@@ -128,7 +181,7 @@ const getAccountByUserName = async ({ userName }) => {
 }
 
 const updateBalance = async ({userName, balance}) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   try {
@@ -143,7 +196,7 @@ const updateBalance = async ({userName, balance}) => {
 }
 
 const logTransaction = async ({ userId, amount, type, balanceAfter }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   try {
@@ -158,7 +211,7 @@ const logTransaction = async ({ userId, amount, type, balanceAfter }) => {
 }
 
 const logGame = async ({ userId, amount, type, balanceAfter, pokerLogId }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   try {
@@ -173,7 +226,7 @@ const logGame = async ({ userId, amount, type, balanceAfter, pokerLogId }) => {
 }
 
 const logPoker = async ({ data }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let insertedId = null;
@@ -189,7 +242,7 @@ const logPoker = async ({ data }) => {
   return { error, data: insertedId };
 }
 const getSummaryReport = async () => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let data = [];
@@ -243,7 +296,7 @@ const getSummaryReport = async () => {
 }
 
 const getUserGameLogs = async ({ userId, days, limit, offset }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let data = [];
@@ -271,7 +324,7 @@ const getUserGameLogs = async ({ userId, days, limit, offset }) => {
 }
 
 const getPokerLogById = async ({ pokerLogId }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   await client.connect();
   let error = null;
   let data = null;
@@ -318,7 +371,7 @@ const RESET_BALANCE_ALL_PLAYERS_SQL = `
     `;
 
 const resetBalanceAllPlayers = async () => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   let error = null;
   try {
     await client.connect();
@@ -353,7 +406,7 @@ const getTransactionType = ({ oldBalance, newBalance }) => {
 //   DB mới = balance - inHandOffset = DB + delta  (= startBalance mới; reset() ghi đè sau)
 // Ngoài ván inHandOffset = 0 -> dùng thẳng DB balance.
 const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
-  const client = new Client(dbConfig)
+  const client = new PooledClient()
   let error = null;
   let data = null;
   let inTransaction = false;
@@ -400,6 +453,7 @@ const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
 }
 
 module.exports = {
+  pool,
   createUser,
   getUser,
   getInfoAccount,
