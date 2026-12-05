@@ -1,5 +1,4 @@
-const Cryptr = require('cryptr');
-const cryptr = new Cryptr('manhhuy-v-poker-keys');
+const tokenCache = require('./tokenCache')
 const game = require('./game')
 const chat = require('./chat')
 const charm = require('./charm')
@@ -136,8 +135,18 @@ const init = (http) => {
   io.on("connection", async (socket) => {
     try {
       const token = socket.handshake.query.token;
-      const userName = (cryptr.decrypt(token) || '').split('|')[0]
+      let userName;
+      try {
+        userName = (tokenCache.decryptToken(token) || '').split('|')[0]
+      } catch (err) {
+        userName = undefined;
+      }
       if (!userName) {
+        // Token sai: báo cho client rồi chủ động ngắt. Client nhận reason
+        // 'io server disconnect' sẽ KHÔNG tự reconnect và chuyển về /login
+        // (trước đây socket bị bỏ treo, client đứng ở màn loading mãi).
+        socket.emit('auth_error');
+        socket.disconnect(true);
         return;
       }
       let info = await db.getInfoAccount({ userName })
