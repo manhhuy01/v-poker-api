@@ -1,5 +1,4 @@
-const Cryptr = require('cryptr');
-const cryptr = new Cryptr('manhhuy-v-poker-keys');
+const tokenCache = require('./tokenCache')
 const db = require('./db')
 
 const login = async (req, res) => {
@@ -55,7 +54,7 @@ const decryptToken = async (req, res, next) => {
   if (!token) return next()
   
   try {
-    let userStr = cryptr.decrypt(token);
+    let userStr = tokenCache.decryptToken(token);
     if(!userStr) next();
     req.user = {
       userName: userStr,
