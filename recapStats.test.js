@@ -217,3 +217,11 @@ describe('createAggregator', () => {
     expect(luckiest).toEqual({ key: 'luckiest', userName: 'y', value: 0.6 });
   });
 });
+
+describe('WINDOW', () => {
+  const { WINDOW } = require('./recapStats');
+  test('phủ hết năm 2026 theo giờ VN (tới hết 31/12/2026)', () => {
+    expect(new Date(WINDOW.from).toISOString()).toBe('2025-12-31T17:00:00.000Z');
+    expect(new Date(WINDOW.to).toISOString()).toBe('2026-12-31T17:00:00.000Z');
+  });
+});
