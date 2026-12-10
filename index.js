@@ -9,6 +9,7 @@ const auth = require('./auth')
 const game = require('./game')
 const notification = require('./notification')
 const report = require('./report')
+const recap = require('./recap')
 
 const cors = require('cors');
 const socket = require('./socket');
@@ -34,6 +35,10 @@ app.get('/acc/info', auth.decryptToken, auth.getInfo)
 app.get('/report/summary', auth.decryptToken, report.getSummaryReport)
 app.get('/report/game-logs/:userId', auth.decryptToken, report.getUserGameLogs)
 app.get('/report/game/:pokerLogId', auth.decryptToken, report.getPokerLog)
+// Recap 2026: công khai, không cần token (ai có link cũng xem được).
+app.get('/recap/2026/users', recap.getUsers)
+app.get('/recap/2026/user/:userName', recap.getUser)
+app.get('/recap/2026/table', recap.getTable)
 app.post('/game/updateSetting', auth.decryptToken, game.authDealer, (req, res) => {
   if (!req?.user?.isDealer) {
     return res.sendStatus(401);

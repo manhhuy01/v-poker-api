@@ -452,6 +452,95 @@ const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
   return { error, data };
 }
 
+// ---------- Recap 2026 (đọc 1 lần/process, xem recap.js) ----------
+// Lấy poker_log theo lô (keyset theo id) và chỉ lấy các phần JSON cần dùng
+// (bỏ data.cards = bộ bài 52 lá, data.players) để giảm dữ liệu truyền từ DB.
+const getRecapPokerLogBatch = async ({ from, to, afterId = 0, limit = 2000 }) => {
+  const client = new PooledClient()
+  await client.connect();
+  let error = null;
+  let data = [];
+  try {
+    const res = await client.query(
+      `
+        SELECT
+          id,
+          created_at,
+          data->'position' AS position,
+          data->'table'->'actions' AS actions,
+          data->'table'->'isShowDown' AS "isShowDown",
+          data->'table'->'flop' AS flop,
+          data->'table'->'turn' AS turn,
+          data->'table'->'river' AS river
+        FROM poker_log
+        WHERE id > $3 AND created_at >= $1 AND created_at < $2
+        ORDER BY id ASC
+        LIMIT $4
+      `,
+      [from, to, afterId, limit]
+    );
+    data = res.rows;
+  } catch (err) {
+    console.log('getRecapPokerLogBatch error:', err)
+    error = err;
+  } finally {
+    await client.end();
+  }
+  return { error, data };
+}
+
+const getRecapGameLogs = async ({ from, to }) => {
+  const client = new PooledClient()
+  await client.connect();
+  let error = null;
+  let data = [];
+  try {
+    const res = await client.query(
+      `
+        SELECT a.username, g.amount, g.type, g.balance_after, g.poker_log_id, g.created_at
+        FROM game_log g
+        JOIN accounts a ON a.id = g.user_id
+        WHERE g.created_at >= $1 AND g.created_at < $2
+        ORDER BY g.user_id ASC, g.created_at ASC, g.id ASC
+      `,
+      [from, to]
+    );
+    data = res.rows;
+  } catch (err) {
+    console.log('getRecapGameLogs error:', err)
+    error = err;
+  } finally {
+    await client.end();
+  }
+  return { error, data };
+}
+
+const getRecapDeposits = async ({ from, to }) => {
+  const client = new PooledClient()
+  await client.connect();
+  let error = null;
+  let data = [];
+  try {
+    const res = await client.query(
+      `
+        SELECT a.username, COUNT(*) AS count, COALESCE(SUM(t.amount), 0) AS total
+        FROM transaction_log t
+        JOIN accounts a ON a.id = t.user_id
+        WHERE t.type = 'deposit' AND t.created_at >= $1 AND t.created_at < $2
+        GROUP BY a.username
+      `,
+      [from, to]
+    );
+    data = res.rows;
+  } catch (err) {
+    console.log('getRecapDeposits error:', err)
+    error = err;
+  } finally {
+    await client.end();
+  }
+  return { error, data };
+}
+
 module.exports = {
   pool,
   createUser,
@@ -469,4 +558,7 @@ module.exports = {
   setBalanceWithLog,
   getTransactionType,
   RESET_BALANCE_ALL_PLAYERS_SQL,
+  getRecapPokerLogBatch,
+  getRecapGameLogs,
+  getRecapDeposits,
 }

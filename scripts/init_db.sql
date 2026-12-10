@@ -36,3 +36,5 @@ CREATE TABLE IF NOT EXISTS game_log (
     poker_log_id INTEGER,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE INDEX IF NOT EXISTS game_log_user_id_created_at_idx ON game_log (user_id, created_at);
