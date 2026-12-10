@@ -13,7 +13,7 @@ const utils = require('./utils');
 const TZ_OFFSET_MS = 7 * 60 * 60 * 1000;
 const WINDOW = {
   from: '2026-01-01T00:00:00+07:00',
-  to: '2026-12-12T00:00:00+07:00',
+  to: '2027-01-01T00:00:00+07:00', // hết ngày 31/12/2026 (exclusive)
 };
 const MAX_SERIES_POINTS = 120;
 const MIN_HANDS_FOR_RATE_AWARD = 30;
