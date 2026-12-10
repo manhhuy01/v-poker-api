@@ -146,7 +146,8 @@ describe('createAggregator', () => {
   test('user recap', () => {
     const { recaps } = build();
     const a = recaps.get('a');
-    expect(a.hands).toEqual({ played: 3, won: 1, lost: 1, winRate: 0.3333 });
+    // ván 3 hoà vốn: không tính vào winRate
+    expect(a.hands).toEqual({ played: 3, won: 1, lost: 1, winRate: 0.5 });
     expect(a.activeDays).toBe(2);
     expect(a.busiestMonth).toEqual({ month: 2, hands: 2 });
     expect(a.favoriteHour).toBe(20);
@@ -178,7 +179,7 @@ describe('createAggregator', () => {
     expect(table.totalPotChips).toBe(110);
     expect(table.biggestPot).toEqual({ amount: 70, pokerLogId: 2, date: '2026-02-10', winner: 'b' });
     expect(table.busiestDay).toEqual({ date: '2026-02-10', hands: 2 });
-    expect(table.leaderboard.map((r) => [r.userName, r.net])).toEqual([['a', 10], ['b', -10]]);
+    expect(table.leaderboard.map((r) => [r.userName, r.net, r.hands, r.winRate])).toEqual([['a', 10, 3, 0.5], ['b', -10, 3, 0.5]]);
     const keys = Object.fromEntries(table.awards.map((x) => [x.key, x]));
     expect(keys.allInKing).toEqual({ key: 'allInKing', userName: 'b', value: 1 });
     expect(keys.grinder.value).toBe(3);
@@ -187,5 +188,32 @@ describe('createAggregator', () => {
     // < 30 ván: không có award theo tỉ lệ
     expect(keys.mostPatient).toBeUndefined();
     expect(keys.luckiest).toBeUndefined();
+  });
+
+  test('winRate ignores break-even hands; luckiest threshold counts won + lost', () => {
+    nextId = 1;
+    const agg = createAggregator();
+    const at = '2026-03-01T12:00:00Z';
+    const hand = (results) => agg.addHand(handRow({
+      at,
+      actions: [],
+      seats: Object.entries(results).map(([name, net]) => seat(name, ['2h', '3d'], { start: 100, acc: 100 + net })),
+    }));
+    // x: 40 ván, chỉ 10 ván thắng/thua (9 thắng) -> winRate 0.9 nhưng chưa đủ 30 ván có kết quả
+    for (let i = 0; i < 9; i += 1) hand({ x: 5 });
+    hand({ x: -5 });
+    for (let i = 0; i < 30; i += 1) hand({ x: 0 });
+    // y: 30 ván có kết quả, 18 thắng -> 0.6
+    for (let i = 0; i < 18; i += 1) hand({ y: 5 });
+    for (let i = 0; i < 12; i += 1) hand({ y: -5 });
+    // z: chỉ có ván hoà -> winRate 0 (không chia cho 0)
+    hand({ z: 0 });
+    const { recaps, table } = agg.finalize();
+    expect(recaps.get('x').hands).toEqual({ played: 40, won: 9, lost: 1, winRate: 0.9 });
+    expect(recaps.get('y').hands.winRate).toBe(0.6);
+    expect(recaps.get('z').hands).toEqual({ played: 1, won: 0, lost: 0, winRate: 0 });
+    expect(table.leaderboard.find((r) => r.userName === 'x').winRate).toBe(0.9);
+    const luckiest = table.awards.find((a) => a.key === 'luckiest');
+    expect(luckiest).toEqual({ key: 'luckiest', userName: 'y', value: 0.6 });
   });
 });

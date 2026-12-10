@@ -321,7 +321,8 @@ const createAggregator = () => {
       recaps.set(u.userName, {
         userName: u.userName,
         window: WINDOW,
-        hands: { played: u.hands, won: u.won, lost: u.lost, winRate: ratio(u.won, u.hands) || 0 },
+        // winRate = won / (won + lost): bỏ ván hoà vốn (thường là fold không mất gì); 0 nếu chưa có ván thắng/thua.
+        hands: { played: u.hands, won: u.won, lost: u.lost, winRate: ratio(u.won, u.won + u.lost) || 0 },
         activeDays: u.days.size,
         busiestMonth: { month: busiestIdx + 1, hands: u.months[busiestIdx] },
         favoriteHour: argMax(u.hours),
@@ -365,11 +366,13 @@ const createAggregator = () => {
     };
     const statOf = (r) => users.get(r.userName);
     const eligible = all.filter((r) => r.hands.played >= MIN_HANDS_FOR_RATE_AWARD);
+    // luckiest dùng winRate nên ngưỡng tính theo số ván có thắng/thua (won + lost).
+    const decidedEligible = all.filter((r) => r.hands.won + r.hands.lost >= MIN_HANDS_FOR_RATE_AWARD);
     const awardDefs = [
       ['allInKing', pick(all, (r) => (statOf(r).allInHands > 0 ? statOf(r).allInHands : null))],
       ['mostPatient', pick(eligible, (r) => r.style.foldRate)],
       ['grinder', pick(all, (r) => r.hands.played)],
-      ['luckiest', pick(eligible, (r) => r.hands.winRate)],
+      ['luckiest', pick(decidedEligible, (r) => r.hands.winRate)],
       ['biggestDonor', pick(all, (r) => (r.net < 0 ? -r.net : null), (r) => r.net)],
       ['comeback', pick(all, (r) => (r._comeback > 0 ? r._comeback : null), (r) => r._comeback)],
     ];
