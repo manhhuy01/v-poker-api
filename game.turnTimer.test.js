@@ -213,4 +213,115 @@ describe('turn timer', () => {
     // b vẫn đang tới lượt, timer của b vẫn chạy
     expect(game.getData().table.turnTimer.userName).toBe('b');
   });
+
+  describe('timer không được nhảy tới người đã fold / all-in / rời bàn', () => {
+    // ghi lại userName của mọi turnTimer được set trong suốt ván
+    const timerUsers = []
+    const record = () => {
+      const t = game.getData().table.turnTimer
+      if (t && timerUsers[timerUsers.length - 1] !== `${t.seq}:${t.userName}`) {
+        timerUsers.push(`${t.seq}:${t.userName}`)
+      }
+    }
+    const act = (userName, type, betBalance) => {
+      const rs = game.playerAction({ userName, type, betBalance })
+      expect(rs.error).toBeUndefined()
+      record()
+    }
+    const usersOnly = () => timerUsers.map(x => x.split(':')[1])
+    beforeEach(() => { timerUsers.length = 0 })
+
+    test('a call, b fold, c call; flop c check, a raise -> timer tới c (bỏ qua b), hết giờ auto FOLD cho c', () => {
+      game.setData(buildData({ turnTimeoutSec: 10 }));
+      game.startGame(); record();
+      act('a', 'CALL');
+      act('b', 'FOLD');
+      act('c', 'CALL');
+      let d = game.getData();
+      expect(d.table.flop.length).toBe(3);
+      // flop: người đầu tiên sau dealer là b nhưng b đã fold -> c
+      expect(d.table.turnTimer).toMatchObject({ userName: 'c', position: 3 });
+      act('c', 'CHECK');
+      expect(game.getData().table.turnTimer).toMatchObject({ userName: 'a', position: 1 });
+      act('a', 'BET', 4);
+      d = game.getData();
+      expect(d.table.turnTimer).toMatchObject({ userName: 'c', position: 3 });
+      expect(d.position[2].isThinking).toBeFalsy();
+
+      jest.advanceTimersByTime(10000);
+      d = game.getData();
+      expect(onAuto).toHaveBeenCalledTimes(1);
+      expect(onAuto).toHaveBeenCalledWith(expect.objectContaining({ userName: 'c', type: 'FOLD' }));
+      expect(d.position[3].isFold).toBe(true);
+      expect(d.table.actions[d.table.actions.length - 1]).toEqual({ user: 'c', action: 'fold', amount: 0, auto: true });
+      // b vẫn chỉ có đúng 1 action fold của chính b, không bị auto action
+      const bActions = d.table.actions.filter(x => x.user === 'b');
+      expect(bActions).toHaveLength(1);
+      expect(bActions[0]).toMatchObject({ action: 'fold' });
+      expect(bActions[0].auto).toBeUndefined();
+      expect(d.table.finish).toBe(true);
+      expect(d.position[1].winBalance).toBe(9); // pot 5 preflop + 4 a bet ở flop
+      expect(usersOnly()).toEqual(['a', 'b', 'c', 'c', 'a', 'c']);
+    });
+
+    test('hết giờ khi tới lượt c ở flop (chưa ai bet) -> auto CHECK cho c, lượt chuyển sang a, không qua b', () => {
+      game.setData(buildData({ turnTimeoutSec: 10 }));
+      game.startGame(); record();
+      act('a', 'CALL');
+      act('b', 'FOLD');
+      act('c', 'CHECK');
+      jest.advanceTimersByTime(10000); record();
+      const d = game.getData();
+      expect(d.position[3].action).toBe('check');
+      expect(d.table.turnTimer).toMatchObject({ userName: 'a' });
+      // a, b (preflop) -> c (preflop) -> c (flop, bỏ qua b) -> a
+      expect(usersOnly()).toEqual(['a', 'b', 'c', 'c', 'a']);
+    });
+
+    test('b đã all-in -> các vòng sau timer bỏ qua b', () => {
+      const data = buildData({ turnTimeoutSec: 10 });
+      data.position[2].user.accBalance = 3;
+      data.players[1].accBalance = 3;
+      game.setData(data);
+      game.startGame(); record();
+      act('a', 'CALL');
+      act('b', 'BET', 3); // all-in
+      expect(game.getData().position[2].user.accBalance).toBe(0);
+      act('c', 'CALL');
+      act('a', 'CALL');
+      let d = game.getData();
+      expect(d.table.flop.length).toBe(3);
+      expect(d.table.turnTimer).toMatchObject({ userName: 'c' });
+      act('c', 'CHECK');
+      act('a', 'BET', 4);
+      expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c' });
+      jest.advanceTimersByTime(10000);
+      d = game.getData();
+      expect(onAuto).toHaveBeenCalledWith(expect.objectContaining({ userName: 'c', type: 'FOLD' }));
+      expect(d.position[3].isFold).toBe(true);
+      expect(d.position[2].isFold).toBeFalsy();
+      // sau flop chỉ a và b (all-in) còn lại: không ai phải action nữa
+      expect(d.table.turnTimer).toBeUndefined();
+      expect(usersOnly().slice(4)).toEqual(['c', 'a', 'c']);
+    });
+
+    test('b fold rồi rời bàn giữa ván -> timer vẫn đi a -> c, không lỗi', () => {
+      game.setData(buildData({ turnTimeoutSec: 10 }));
+      game.startGame(); record();
+      act('a', 'CALL');
+      act('b', 'FOLD');
+      expect(game.removeFromTable({ userName: 'b' })).toEqual({});
+      expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c' });
+      act('c', 'CALL');
+      expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c' });
+      act('c', 'CHECK');
+      act('a', 'BET', 4);
+      expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c', position: 3 });
+      jest.advanceTimersByTime(10000);
+      expect(onAuto).toHaveBeenCalledWith(expect.objectContaining({ userName: 'c', type: 'FOLD' }));
+      expect(game.getData().table.finish).toBe(true);
+      // sau khi b fold + rời bàn, b không bao giờ có timer nữa
+      expect(usersOnly().slice(2)).toEqual(['c', 'c', 'a', 'c']);
+    });
+  });
 });
