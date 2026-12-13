@@ -46,6 +46,10 @@ app.post('/game/updateSetting', auth.decryptToken, game.authDealer, (req, res) =
   if (!req.body.smallBlind) {
     return res.sendStatus(400)
   }
+  const { turnTimeoutSec } = req.body;
+  if (turnTimeoutSec !== undefined && (Number.isNaN(+turnTimeoutSec) || +turnTimeoutSec < 5 || +turnTimeoutSec > 300)) {
+    return res.status(400).send({ error: 'Số giây mỗi lượt phải từ 5 đến 300' })
+  }
   game.updateSetting(req.body)
   socket.updateGame(req.user.userName);
   return res.send({})

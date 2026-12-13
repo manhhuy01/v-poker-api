@@ -132,6 +132,14 @@ const init = (http) => {
     perMessageDeflate: { threshold: 1024 },
   });
 
+  // Hết giờ lượt: game.js tự FOLD/CHECK qua playerAction, ở đây chỉ broadcast state mới.
+  game.setOnAutoAction(({ userName, type, result }) => {
+    if (!result?.error) {
+      console.log(`turn timer: hết giờ, tự ${type} cho ${userName}`);
+    }
+    updateAllPlayer();
+  });
+
   io.on("connection", async (socket) => {
     try {
       const token = socket.handshake.query.token;

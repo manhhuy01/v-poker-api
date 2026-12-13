@@ -28,10 +28,17 @@ const initTable = {
   actions: [],
 }
 
+// Hẹn giờ lượt chơi (turn timer): mặc định bật, 20 giây/lượt.
+const DEFAULT_TURN_TIMEOUT_SEC = 20;
+const MIN_TURN_TIMEOUT_SEC = 5;
+const MAX_TURN_TIMEOUT_SEC = 300;
+
 let data = {
   setting: {
     smallBlind: 1,
     // dealerAlsoPlayer: true,
+    turnTimerEnabled: true,
+    turnTimeoutSec: DEFAULT_TURN_TIMEOUT_SEC,
   },
   dealer: undefined,
   players: [
@@ -67,8 +74,106 @@ const POSITION = {
   action: '',
 }
 
-const setData = (d) => data = d;
+const setData = (d) => {
+  clearTurnTimer();
+  data = d;
+};
 const getData = () => data;
+
+// ===== Turn timer =====
+// Cấu hình timer được chốt vào data.table.turnTimeoutSec lúc bắt đầu ván (0 = tắt),
+// đổi setting giữa ván không ảnh hưởng ván đang chơi.
+// Mỗi lần tới lượt một người, data.table.turnTimer = { seq, position, userName,
+// startedAt, deadline, timeoutSec } được gửi cho client qua state. seq tăng dần qua mọi
+// lượt nên timer cũ (seq khác) bắn trễ sẽ không action nhầm lượt mới.
+let turnSeq = 0;
+let turnTimeoutHandle = null;
+let onAutoAction = null;
+
+const setOnAutoAction = (fn) => { onAutoAction = fn; };
+
+const getHandTurnTimeoutSec = (setting = {}) => {
+  if (setting.turnTimerEnabled === false) return 0;
+  const sec = Math.round(+setting.turnTimeoutSec);
+  if (!sec || Number.isNaN(sec)) return DEFAULT_TURN_TIMEOUT_SEC;
+  return Math.min(MAX_TURN_TIMEOUT_SEC, Math.max(MIN_TURN_TIMEOUT_SEC, sec));
+};
+
+const clearTurnTimer = () => {
+  if (turnTimeoutHandle) {
+    clearTimeout(turnTimeoutHandle);
+    turnTimeoutHandle = null;
+  }
+  if (data?.table) {
+    data.table.turnTimer = undefined;
+  }
+};
+
+// Chọn action tự động khi hết giờ: phải bỏ thêm tiền mới theo được -> FOLD, không thì CHECK.
+const getAutoActionType = (position) => {
+  const pos = data.position[position];
+  return (+pos.betBalance || 0) < (+data.table.currentBet || 0) ? 'FOLD' : 'CHECK';
+};
+
+// Gọi mỗi khi có người được set isThinking = true (tới lượt).
+const startTurn = (position, now = Date.now()) => {
+  clearTurnTimer();
+  const timeoutSec = +data.table.turnTimeoutSec || 0;
+  const userName = data.position[position]?.user?.userName;
+  if (!timeoutSec || !userName) return;
+  const seq = ++turnSeq;
+  data.table.turnTimer = {
+    seq,
+    position: +position,
+    userName,
+    startedAt: now,
+    deadline: now + timeoutSec * 1000,
+    timeoutSec,
+  };
+  turnTimeoutHandle = setTimeout(() => handleTurnTimeout(seq), timeoutSec * 1000);
+  // không giữ process (jest, tắt server) chỉ vì timer lượt chơi
+  if (turnTimeoutHandle && typeof turnTimeoutHandle.unref === 'function') {
+    turnTimeoutHandle.unref();
+  }
+};
+
+const setThinking = (position) => {
+  data.position[position].isThinking = true;
+  startTurn(position);
+};
+
+// Hết giờ: chỉ action nếu timer vẫn đúng là lượt hiện tại (seq, ghế, người, còn đang nghĩ).
+const handleTurnTimeout = (seq) => {
+  const timer = data?.table?.turnTimer;
+  if (!timer || timer.seq !== seq) return { skipped: true };
+  turnTimeoutHandle = null;
+  const pos = data.position[timer.position];
+  if (
+    !data.table.start || data.table.finish ||
+    !pos?.isThinking || pos.user?.userName !== timer.userName
+  ) {
+    data.table.turnTimer = undefined;
+    return { skipped: true };
+  }
+  const type = getAutoActionType(timer.position);
+  let rs = playerAction({ userName: timer.userName, type, isAuto: true });
+  if (rs.error && type === 'FOLD') {
+    // vd all-in không fold được: thử check cho khỏi treo bàn
+    rs = playerAction({ userName: timer.userName, type: 'CHECK', isAuto: true });
+  }
+  if (rs.error) {
+    console.log('turn timer: auto action lỗi', timer.userName, type, rs.error);
+    if (data.table.turnTimer?.seq === seq) data.table.turnTimer = undefined;
+  }
+  if (onAutoAction) {
+    try {
+      onAutoAction({ userName: timer.userName, type, result: rs });
+    } catch (err) {
+      console.log('turn timer: onAutoAction lỗi', err);
+    }
+  }
+  return { type, result: rs };
+};
 
 const authDealer = (req, res, next) => {
   if (data.dealer && req?.user?.userName === data.dealer) {
@@ -115,6 +220,8 @@ const addPlayer = ({ userName, userId, balance }) => {
 const getRoomInfo = ({ userName, showDownAt }) => {
   let newData = JSON.parse(JSON.stringify(data));
   delete newData.cards
+  // giờ server lúc gửi, client dùng để bù lệch đồng hồ khi tính % thời gian còn lại
+  newData.serverNow = Date.now()
   // showDownAt là mốc bắt đầu show bài: các frame 'flop' | 'turn' | 'river'
   // chỉ lật dần bài chung, riêng frame 'space' mới lật đủ toàn bộ board.
   const isFullBoardRevealed = showDownAt === 'space'
@@ -182,9 +289,15 @@ const updateCurrentResultCards = () => {
   })
 }
 
-const updateSetting = ({ smallBlind }) => {
+const updateSetting = ({ smallBlind, turnTimerEnabled, turnTimeoutSec }) => {
   data.setting.smallBlind = smallBlind;
   // data.setting.dealerAlsoPlayer = !!dealerAlsoPlayer
+  if (turnTimerEnabled !== undefined) {
+    data.setting.turnTimerEnabled = !!turnTimerEnabled;
+  }
+  if (turnTimeoutSec !== undefined && !Number.isNaN(Math.round(+turnTimeoutSec)) && +turnTimeoutSec > 0) {
+    data.setting.turnTimeoutSec = Math.min(MAX_TURN_TIMEOUT_SEC, Math.max(MIN_TURN_TIMEOUT_SEC, Math.round(+turnTimeoutSec)));
+  }
 }
 
 const updateProfile = async ({ userName, accBalance }) => {
@@ -313,6 +426,9 @@ const removeFromTable = ({ userName }) => {
     }
   }
 
+  if (+data.table.turnTimer?.position === +position) {
+    clearTurnTimer();
+  }
   data.position[position] = {}
 
   // firstActionPlayer đánh dấu vị trí kết thúc vòng cược. Nếu người rời bàn đang giữ
@@ -452,13 +568,15 @@ const positionBet = ({ position, bet = 0 }) => {
   return newPos
 }
 
-const setPositionAction = ({ position, action, amount = 0 }) => {
+const setPositionAction = ({ position, action, amount = 0, isAuto = false }) => {
   data.position[position].action = action;
   data.table.actions = data.table.actions || [];
   data.table.actions.push({
     user: data.position[position].user.userName,
     action,
     amount,
+    // action do server tự làm khi hết giờ lượt
+    ...(isAuto ? { auto: true } : {}),
   });
 }
 
@@ -527,6 +645,8 @@ const startGame = () => {
   data.position[bigBlindPosition] = positionBet({ position: bigBlindPosition, bet: data.setting.smallBlind * 2 });
   data.table.start = true;
   data.table.currentBet = data.setting.smallBlind * 2;
+  // chốt cấu hình timer cho cả ván
+  data.table.turnTimeoutSec = getHandTurnTimeoutSec(data.setting);
 
   return preFlop();
 
@@ -593,7 +713,7 @@ const preFlop = () => {
     })
   }
 
-  data.position[data.table.firstActionPlayer].isThinking = true;
+  setThinking(data.table.firstActionPlayer);
 
   return {}
 }
@@ -629,7 +749,7 @@ const setNextDealerAction = () => {
   } while (isFindNext)
   if (isFound) {
     data.table.firstActionPlayer = +nextPosition;
-    data.position[nextPosition].isThinking = true;
+    setThinking(nextPosition);
     return {}
   } else {
     return { error: 'Không tìm thấy vị trí action ' }
@@ -819,6 +939,7 @@ const finish = ({ isShowDown = true }) => {
     })
   })
 
+  clearTurnTimer();
   data.table.finish = true;
   data.table.isShowDown = isShowDown;
   data.table.pot = [
@@ -877,6 +998,7 @@ const processNextStepGame = () => {
   }
   if (!data.table.isShowDown) {
     data.position[positionThinking].isThinking = false;
+    clearTurnTimer();
     if (isOnePlayer()) {
       collectTablePot();
       return finish({ isShowDown: false });
@@ -904,7 +1026,7 @@ const processNextStepGame = () => {
       }
     } while (isFindNext)
     if (isFound) {
-      data.position[nextPosition].isThinking = true;
+      setThinking(nextPosition);
       return {}
     }
   }
@@ -1018,7 +1140,7 @@ const playerShowCard = ({ position }) => {
   return {}
 }
 
-const playerAction = ({ userName, type, betBalance = 0, isAllIn = false }) => {
+const playerAction = ({ userName, type, betBalance = 0, isAllIn = false, isAuto = false }) => {
 
   if (!data.table.start) {
     return { error: 'ván chưa bắt đầu' }
@@ -1094,7 +1216,7 @@ const playerAction = ({ userName, type, betBalance = 0, isAllIn = false }) => {
       action = 'all-in';
     }
 
-    setPositionAction({ position, action, amount });
+    setPositionAction({ position, action, amount, isAuto });
     const newRound = JSON.stringify({
       flop: data.table.flop,
       turn: data.table.turn,
@@ -1156,6 +1278,7 @@ const reset = async () => {
       namePos: data.position[p].namePos,
     }
   })
+  clearTurnTimer();
   data.cards = [...initCards]
   data.table = JSON.parse(JSON.stringify(initTable))
 }
@@ -1258,4 +1381,10 @@ module.exports = {
   showAllCards,
   playerTip,
   resetBalanceAllPlayers,
+  setOnAutoAction,
+  handleTurnTimeout,
+  getAutoActionType,
+  getHandTurnTimeoutSec,
+  clearTurnTimer,
+  DEFAULT_TURN_TIMEOUT_SEC,
 }
