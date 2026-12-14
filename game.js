@@ -28,8 +28,8 @@ const initTable = {
   actions: [],
 }
 
-// Hẹn giờ lượt chơi (turn timer): mặc định bật, 20 giây/lượt.
-const DEFAULT_TURN_TIMEOUT_SEC = 20;
+// Hẹn giờ lượt chơi (turn timer): mặc định bật, 60 giây/lượt.
+const DEFAULT_TURN_TIMEOUT_SEC = 60;
 const MIN_TURN_TIMEOUT_SEC = 5;
 const MAX_TURN_TIMEOUT_SEC = 300;
 
