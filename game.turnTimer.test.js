@@ -60,22 +60,22 @@ describe('turn timer', () => {
     jest.useRealTimers();
   });
 
-  test('setting mặc định (không có field timer) -> bật 20s, ghi turnTimer cho người tới lượt', () => {
+  test('setting mặc định (không có field timer) -> bật 60s, ghi turnTimer cho người tới lượt', () => {
     game.setData(buildData());
     game.startGame();
     const table = game.getData().table;
-    expect(table.turnTimeoutSec).toBe(20);
+    expect(table.turnTimeoutSec).toBe(60);
     expect(thinking()).toBe('1');
     expect(table.turnTimer).toMatchObject({
       position: 1,
       userName: 'a',
-      timeoutSec: 20,
+      timeoutSec: 60,
       startedAt: Date.now(),
-      deadline: Date.now() + 20000,
+      deadline: Date.now() + 60000,
     });
     // state gửi client có turnTimer + serverNow
     const info = game.getRoomInfo({ userName: 'b' });
-    expect(info.table.turnTimer.deadline).toBe(Date.now() + 20000);
+    expect(info.table.turnTimer.deadline).toBe(Date.now() + 60000);
     expect(info.serverNow).toBe(Date.now());
   });
 
