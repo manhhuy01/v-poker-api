@@ -62,7 +62,6 @@ const thinker = () => Object.values(game.getData().position).find((p) => p.isThi
 beforeAll(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => {})
   db.getInfoAccount.mockImplementation(async ({ userName }) => ({ data: { id: userName, balance: 100 } }))
-  db.logPoker.mockResolvedValue({ data: 1 })
   server = require('./index')
   if (!server.listening) await new Promise((r) => server.once('listening', r))
   port = server.address().port

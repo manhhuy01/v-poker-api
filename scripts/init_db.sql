@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS transaction_log (
     id SERIAL PRIMARY KEY,
     user_id BIGINT NOT NULL,
     amount DECIMAL(20, 2) NOT NULL,
-    type VARCHAR(20) CHECK (type IN ('deposit', 'withdraw')),
+    type VARCHAR(20) CHECK (type IN ('deposit', 'withdraw', 'set')),
     balance_after DECIMAL(20, 2),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

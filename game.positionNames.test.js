@@ -66,20 +66,17 @@ const namePosOfSeats = (position) => Object.keys(position).reduce((rs, seat) => 
 describe('game position names', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    db.updateBalance.mockResolvedValue({})
-    db.logGame.mockResolvedValue({})
-    db.logPoker.mockResolvedValue({ data: 1 })
   })
 
-  const joinAll = (players, seats) => {
-    seats.forEach((seat, index) => game.joinTable({ userName: players[index].userName, position: seat }))
+  const joinAll = async (players, seats) => {
+    for (const [index, seat] of seats.entries()) await game.joinTable({ userName: players[index].userName, position: seat })
   }
 
-  test('gán tên vị trí theo chiều thuận của sòng bài tính từ ghế dealer đầu tiên', () => {
+  test('gán tên vị trí theo chiều thuận của sòng bài tính từ ghế dealer đầu tiên', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
 
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
 
     expect(namePosOfSeats(game.getData().position)).toEqual({
       1: 'D',
@@ -91,13 +88,13 @@ describe('game position names', () => {
     })
   })
 
-  test('bàn đủ 9 người có đủ 9 vị trí, tính cả khi dealer không ở ghế 1', () => {
+  test('bàn đủ 9 người có đủ 9 vị trí, tính cả khi dealer không ở ghế 1', async () => {
     const players = createPlayers(9)
     game.setData(createData({ players }))
 
     // dealer ngồi ghế 4 trước, sau đó mọi người vào các ghế còn lại
-    game.joinTable({ userName: players[0].userName, position: 4 })
-    joinAll(players.slice(1), [5, 6, 7, 8, 9, 1, 2, 3])
+    await game.joinTable({ userName: players[0].userName, position: 4 })
+    await joinAll(players.slice(1), [5, 6, 7, 8, 9, 1, 2, 3])
 
     expect(namePosOfSeats(game.getData().position)).toEqual({
       4: 'D',
@@ -112,13 +109,13 @@ describe('game position names', () => {
     })
   })
 
-  test('rời bàn thì các ghế còn lại được tính lại vị trí và ghế trống không có tên', () => {
+  test('rời bàn thì các ghế còn lại được tính lại vị trí và ghế trống không có tên', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
 
     // p3 ở ghế 3 (BB) rời bàn, còn 5 người: D, SB, BB, UTG, CO
-    game.removeFromTable({ userName: 'p3' })
+    await game.removeFromTable({ userName: 'p3' })
 
     expect(game.getData().position[3]).toEqual({})
     expect(namePosOfSeats(game.getData().position)).toEqual({
@@ -130,12 +127,12 @@ describe('game position names', () => {
     })
   })
 
-  test('người giữ nút dealer rời bàn thì nút chuyển sang ghế kế tiếp và tên vị trí xoay theo', () => {
+  test('người giữ nút dealer rời bàn thì nút chuyển sang ghế kế tiếp và tên vị trí xoay theo', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
 
-    game.removeFromTable({ userName: 'p1' })
+    await game.removeFromTable({ userName: 'p1' })
 
     expect(namePosOfSeats(game.getData().position)).toEqual({
       2: 'D',
@@ -149,7 +146,7 @@ describe('game position names', () => {
   test('reset chuyển nút dealer sang người kế tiếp rồi tính lại tên vị trí', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
     // sau một ván thì mọi người đều đang chơi, nút dealer mới chuyển được
     Object.values(game.getData().position).forEach((position) => {
       if (position.user) position.isPlaying = true
@@ -167,11 +164,11 @@ describe('game position names', () => {
     })
   })
 
-  test('bàn 2 người chỉ có D và SB', () => {
+  test('bàn 2 người chỉ có D và SB', async () => {
     const players = createPlayers(2)
     game.setData(createData({ players }))
 
-    joinAll(players, [1, 9])
+    await joinAll(players, [1, 9])
 
     expect(namePosOfSeats(game.getData().position)).toEqual({
       1: 'D',
@@ -179,10 +176,10 @@ describe('game position names', () => {
     })
   })
 
-  test('setDealerPosition đặt nút ở ghế được chọn và xoay lại tên vị trí', () => {
+  test('setDealerPosition đặt nút ở ghế được chọn và xoay lại tên vị trí', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
 
     game.setDealerPosition({ userName: 'p4' })
 
@@ -199,7 +196,7 @@ describe('game position names', () => {
   test('không đổi tên vị trí khi đang giữa ván, reset mới tính lại cho ván sau', async () => {
     const players = createPlayers(6)
     game.setData(createData({ players }))
-    joinAll(players, [1, 2, 3, 4, 5, 6])
+    await joinAll(players, [1, 2, 3, 4, 5, 6])
     Object.values(game.getData().position).forEach((position) => {
       if (position.user) position.isPlaying = true
     })
@@ -209,7 +206,7 @@ describe('game position names', () => {
     data.table = { ...data.table, start: true, preFlop: true, currentBet: 2 }
     data.position[3].isFold = true
 
-    game.removeFromTable({ userName: 'p3' })
+    await game.removeFromTable({ userName: 'p3' })
 
     // vị trí lúc chia bài của những người còn lại không bị xoay giữa ván
     expect(namePosOfSeats(game.getData().position)).toEqual({
@@ -247,11 +244,11 @@ describe('game position names', () => {
     })
   })
 
-  test('không gán tên vị trí cho ghế trống', () => {
+  test('không gán tên vị trí cho ghế trống', async () => {
     const players = createPlayers(3)
     game.setData(createData({ players }))
 
-    joinAll(players, [2, 5, 7])
+    await joinAll(players, [2, 5, 7])
 
     const data = game.getData()
     expect(data.position[1].namePos).toBe('')

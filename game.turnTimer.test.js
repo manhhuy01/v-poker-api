@@ -2,7 +2,6 @@ const game = require('./game')
 const db = require('./db')
 
 jest.mock('./db');
-db.updateBalance.mockResolvedValue({})
 
 const cards = [
   '2s', '3s', '4s', '5s', '6s', '7s', '8s', '9s', '10s', 'Js', 'Qs', 'Ks', 'As',
@@ -205,11 +204,11 @@ describe('turn timer', () => {
     expect(game.getData().setting).toMatchObject({ turnTimerEnabled: false, turnTimeoutSec: 5 });
   });
 
-  test('người đã fold rời bàn giữa ván không làm mất timer của người đang tới lượt', () => {
+  test('người đã fold rời bàn giữa ván không làm mất timer của người đang tới lượt', async () => {
     game.setData(buildData({ turnTimeoutSec: 10 }));
     game.startGame();
     game.playerAction({ type: 'FOLD', userName: 'a' });
-    expect(game.removeFromTable({ userName: 'a' })).toEqual({});
+    expect(await game.removeFromTable({ userName: 'a' })).toEqual({});
     // b vẫn đang tới lượt, timer của b vẫn chạy
     expect(game.getData().table.turnTimer.userName).toBe('b');
   });
@@ -305,12 +304,12 @@ describe('turn timer', () => {
       expect(usersOnly().slice(4)).toEqual(['c', 'a', 'c']);
     });
 
-    test('b fold rồi rời bàn giữa ván -> timer vẫn đi a -> c, không lỗi', () => {
+    test('b fold rồi rời bàn giữa ván -> timer vẫn đi a -> c, không lỗi', async () => {
       game.setData(buildData({ turnTimeoutSec: 10 }));
       game.startGame(); record();
       act('a', 'CALL');
       act('b', 'FOLD');
-      expect(game.removeFromTable({ userName: 'b' })).toEqual({});
+      expect(await game.removeFromTable({ userName: 'b' })).toEqual({});
       expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c' });
       act('c', 'CALL');
       expect(game.getData().table.turnTimer).toMatchObject({ userName: 'c' });

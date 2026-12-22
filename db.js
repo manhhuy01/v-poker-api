@@ -53,20 +53,46 @@ const isConnectionError = (err) => !(err && typeof err.code === 'string' && /^[0
 // Giữ nguyên kiểu dùng cũ (connect -> query -> end) nhưng lấy kết nối từ pool:
 // connect() mượn 1 kết nối, end() trả lại pool thay vì đóng. Một PooledClient giữ
 // đúng 1 kết nối nên BEGIN/COMMIT trong setBalanceWithLog vẫn chạy trên cùng kết nối.
+//
+// queryTimeoutMs: quá thời gian này thì coi như mất kết nối (huỷ kết nối, DB tự rollback
+// transaction đang dở). Không đặt thì chờ không giới hạn như cũ.
 class PooledClient {
-  constructor() {
+  constructor({ queryTimeoutMs } = {}) {
     this.client = null;
     this.broken = false;
+    this.queryTimeoutMs = queryTimeoutMs;
+    // Đang mượn thì pool không nghe 'error' giúp nữa: DB ngắt kết nối giữa chừng mà không ai
+    // nghe là dừng cả process. Query đang chạy vẫn nhận lỗi riêng của nó.
+    this.onError = (err) => {
+      this.broken = true;
+      console.log('db: mất kết nối khi đang dùng:', err?.message || err);
+    };
   }
 
   async connect() {
     this.client = await pool.connect();
+    this.client.on('error', this.onError);
+  }
+
+  async run(args) {
+    const running = this.client.query(...args);
+    if (!this.queryTimeoutMs) return running;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`db: query quá ${this.queryTimeoutMs}ms`)), this.queryTimeoutMs);
+    });
+    try {
+      return await Promise.race([running, timeout]);
+    } finally {
+      clearTimeout(timer);
+      running.catch(() => {}); // query bị bỏ sau timeout sẽ reject khi kết nối bị huỷ
+    }
   }
 
   async query(...args) {
     if (!this.client) throw new Error('db: query trước khi connect()');
     try {
-      return await this.client.query(...args);
+      return await this.run(args);
     } catch (err) {
       if (isConnectionError(err)) this.broken = true;
       throw err;
@@ -76,8 +102,81 @@ class PooledClient {
   async end() {
     const client = this.client;
     this.client = null;
-    if (client) client.release(this.broken || undefined);
+    if (client) {
+      client.release(this.broken || undefined);
+      client.removeListener('error', this.onError);
+    }
   }
+}
+
+// ---------- Ghi số dư ----------
+// Mọi chỗ ghi số dư + log đều đi qua runTransaction: hoặc ghi đủ, hoặc không ghi gì, và chỉ
+// báo thành công khi DB đã COMMIT.
+const TX_QUERY_TIMEOUT_MS = 10000;
+const COMMIT_CHECK_ATTEMPTS = 3;
+const COMMIT_CHECK_DELAY_MS = 1000;
+
+// Kết quả thật của một transaction: 'committed' | 'aborted' | 'in progress'.
+const getTransactionStatus = async ({ txid }) => {
+  const client = new PooledClient({ queryTimeoutMs: TX_QUERY_TIMEOUT_MS });
+  try {
+    await client.connect();
+    const res = await client.query('SELECT txid_status($1::bigint) AS status', [txid]);
+    return { error: null, data: res.rows[0]?.status || null };
+  } catch (err) {
+    console.log('getTransactionStatus error:', err?.message || err);
+    return { error: err, data: null };
+  } finally {
+    await client.end();
+  }
+}
+
+// work(query) chạy trong transaction và trả về data. Ít nhất một câu ghi phải
+// RETURNING txid_current() AS txid: mất kết nối đúng lúc COMMIT thì không biết DB đã ghi hay
+// chưa, phải hỏi lại bằng txid.
+// Trả { error, data }. Hỏi lại vẫn không được thì error kèm unknownTxid + data để nơi gọi
+// hỏi lại sau, không được coi là "chưa ghi".
+const runTransaction = async (name, work) => {
+  const client = new PooledClient({ queryTimeoutMs: TX_QUERY_TIMEOUT_MS });
+  let txid = null;
+  let data = null;
+  let inTransaction = false;
+  let committing = false;
+  const query = async (...args) => {
+    const res = await client.query(...args);
+    txid = res?.rows?.[0]?.txid || txid;
+    return res;
+  };
+  try {
+    await client.connect();
+    await query('BEGIN');
+    inTransaction = true;
+    data = await work(query);
+    committing = true;
+    await query('COMMIT');
+    return { error: null, data };
+  } catch (err) {
+    console.log(`${name} error:`, err);
+    if (!committing) {
+      // Kết nối hỏng thì không gửi được ROLLBACK; DB tự rollback khi kết nối đóng.
+      if (inTransaction && !client.broken) {
+        await query('ROLLBACK').catch((e) => console.log(`${name} rollback error:`, e));
+      }
+      return { error: err, data: null };
+    }
+    client.broken = true;
+    if (!txid) return { error: err, data: null };
+  } finally {
+    await client.end();
+  }
+
+  for (let i = 0; i < COMMIT_CHECK_ATTEMPTS; i++) {
+    if (i) await new Promise((r) => setTimeout(r, COMMIT_CHECK_DELAY_MS));
+    const { data: status } = await getTransactionStatus({ txid });
+    if (status === 'committed') return { error: null, data };
+    if (status === 'aborted') return { error: new Error(`${name}: transaction đã rollback`), data: null };
+  }
+  return { error: new Error(`${name}: chưa rõ DB đã ghi hay chưa`), data, unknownTxid: txid };
 }
 
 const createUser = async ({ userName, password }) => {
@@ -128,10 +227,10 @@ const getUser = async ({ userName, password }) => {
 }
 
 const getInfoAccount = async ({ userName }) => {
-  const client = new PooledClient()
-  await client.connect();
+  const client = new PooledClient({ queryTimeoutMs: TX_QUERY_TIMEOUT_MS })
   let error = null;
   try {
+    await client.connect();
     const res = await client.query("select * from accounts where username = $1", [userName]);
     if (res.rows.length) {
         return {
@@ -175,21 +274,6 @@ const getAccountByUserName = async ({ userName }) => {
   return { error, data };
 }
 
-const updateBalance = async ({userName, balance}) => {
-  const client = new PooledClient()
-  await client.connect();
-  let error = null;
-  try {
-    const res = await client.query("update accounts set balance = $1 where username = $2", [balance, userName]);
-  } catch (err) {
-    console.log(err)
-    error = err;
-  } finally {
-    await client.end();
-  }
-  return { error };
-}
-
 const logTransaction = async ({ userId, amount, type, balanceAfter }) => {
   const client = new PooledClient()
   await client.connect();
@@ -205,37 +289,61 @@ const logTransaction = async ({ userId, amount, type, balanceAfter }) => {
   return { error };
 }
 
-const logGame = async ({ userId, amount, type, balanceAfter, pokerLogId }) => {
-  const client = new PooledClient()
-  await client.connect();
-  let error = null;
-  try {
-    await client.query("INSERT INTO game_log (user_id, amount, type, balance_after, poker_log_id) VALUES ($1, $2, $3, $4, $5)", [userId, amount, type, balanceAfter, pokerLogId || null]);
-  } catch (err) {
-    console.log('logGame error:', err)
-    error = err;
-  } finally {
-    await client.end();
+// Ghi kết quả ván cho một hoặc nhiều người trong một transaction: poker_log (nếu có), game_log
+// của người có chơi, và số dư mới.
+// players: [{ userName, startBalance, balance, isPlaying }], startBalance/balance là số dư
+// đầu/cuối ván. pokerLog: snapshot bàn, bỏ trống khi một người rời bàn giữa ván.
+const saveHandResult = ({ players, pokerLog = null }) => runTransaction('saveHandResult', async (query) => {
+  const invalid = players.find(p => !Number.isFinite(p.balance) || (p.isPlaying && !Number.isFinite(p.startBalance)));
+  if (invalid) {
+    throw new Error(`saveHandResult: số dư không hợp lệ (${invalid.userName}: ${invalid.startBalance} -> ${invalid.balance})`);
   }
-  return { error };
-}
 
-const logPoker = async ({ data }) => {
-  const client = new PooledClient()
-  await client.connect();
-  let error = null;
-  let insertedId = null;
-  try {
-    const res = await client.query("INSERT INTO poker_log (data) VALUES ($1) RETURNING id", [JSON.stringify(data)]);
-    insertedId = res.rows[0]?.id || null;
-  } catch (err) {
-    console.log('logPoker error:', err)
-    error = err;
-  } finally {
-    await client.end();
+  const accounts = await query(
+    'SELECT id, username FROM accounts WHERE username = ANY($1::text[]) ORDER BY id FOR UPDATE',
+    [players.map(p => p.userName)]
+  );
+  const idByName = new Map(accounts.rows.map(row => [row.username, row.id]));
+  const missing = players.find(p => !idByName.has(p.userName));
+  if (missing) throw new Error(`saveHandResult: user không tồn tại (${missing.userName})`);
+
+  let pokerLogId = null;
+  if (pokerLog) {
+    const res = await query(
+      'INSERT INTO poker_log (data) VALUES ($1) RETURNING id, txid_current() AS txid',
+      [JSON.stringify(pokerLog)]
+    );
+    pokerLogId = res.rows[0].id;
   }
-  return { error, data: insertedId };
-}
+
+  const changed = players.filter(p => p.isPlaying && p.balance !== p.startBalance);
+  if (changed.length) {
+    await query(
+      `INSERT INTO game_log (user_id, amount, type, balance_after, poker_log_id)
+       SELECT v.user_id, v.amount, v.type, v.balance_after, $5
+       FROM unnest($1::bigint[], $2::numeric[], $3::text[], $4::numeric[]) AS v(user_id, amount, type, balance_after)`,
+      [
+        changed.map(p => idByName.get(p.userName)),
+        changed.map(p => Math.abs(p.balance - p.startBalance)),
+        changed.map(p => (p.balance > p.startBalance ? 'win' : 'lose')),
+        changed.map(p => p.balance),
+        pokerLogId,
+      ]
+    );
+  }
+
+  if (players.length) {
+    await query(
+      `UPDATE accounts a SET balance = v.balance
+       FROM unnest($1::bigint[], $2::numeric[]) AS v(id, balance)
+       WHERE a.id = v.id
+       RETURNING txid_current() AS txid`,
+      [players.map(p => idByName.get(p.userName)), players.map(p => p.balance)]
+    );
+  }
+  return { pokerLogId };
+});
+
 const getSummaryReport = async () => {
   const client = new PooledClient()
   await client.connect();
@@ -362,23 +470,14 @@ const RESET_BALANCE_ALL_PLAYERS_SQL = `
       )
       INSERT INTO transaction_log (user_id, amount, type, balance_after)
       SELECT id, old_balance, 'withdraw', 0
-      FROM updated;
+      FROM updated
+      RETURNING txid_current() AS txid;
     `;
 
-const resetBalanceAllPlayers = async () => {
-  const client = new PooledClient()
-  let error = null;
-  try {
-    await client.connect();
-    await client.query(RESET_BALANCE_ALL_PLAYERS_SQL);
-  } catch (err) {
-    console.log('resetBalanceAllPlayers error:', err)
-    error = err;
-  } finally {
-    await client.end().catch(() => {});
-  }
-  return { error };
-}
+const resetBalanceAllPlayers = () => runTransaction('resetBalanceAllPlayers', async (query) => {
+  await query(RESET_BALANCE_ALL_PLAYERS_SQL);
+  return {};
+});
 
 // Xác định loại giao dịch theo chênh lệch giữa balance mới và balance trong DB.
 // - tăng: deposit, giảm: withdraw
@@ -400,52 +499,32 @@ const getTransactionType = ({ oldBalance, newBalance }) => {
 //   amount = |balance - (DB + inHandOffset)|
 //   DB mới = balance - inHandOffset = DB + delta  (= startBalance mới; reset() ghi đè sau)
 // Ngoài ván inHandOffset = 0 -> dùng thẳng DB balance.
-const setBalanceWithLog = async ({ userName, balance, inHandOffset = 0 }) => {
-  const client = new PooledClient()
-  let error = null;
-  let data = null;
-  let inTransaction = false;
-  try {
-    const targetBalance = +balance;
-    const offset = +inHandOffset || 0;
-    if (!Number.isFinite(targetBalance) || !Number.isFinite(offset)) {
-      throw new Error(`setBalanceWithLog: balance không hợp lệ (${balance}, ${inHandOffset})`);
-    }
-    await client.connect();
-    await client.query('BEGIN');
-    inTransaction = true;
-    const res = await client.query(
-      'SELECT id, balance FROM accounts WHERE username = $1 FOR UPDATE',
-      [userName]
-    );
-    if (!res.rows.length) {
-      throw new Error(`setBalanceWithLog: user không tồn tại (${userName})`);
-    }
-    const userId = res.rows[0].id;
-    const oldBalance = +res.rows[0].balance || 0;
-    const delta = targetBalance - (oldBalance + offset);
-    const newBalance = oldBalance + delta;
-    const amount = Math.abs(delta);
-    const type = getTransactionType({ oldBalance, newBalance });
-    await client.query('UPDATE accounts SET balance = $1 WHERE id = $2', [newBalance, userId]);
-    await client.query(
-      'INSERT INTO transaction_log (user_id, amount, type, balance_after) VALUES ($1, $2, $3, $4)',
-      [userId, amount, type, newBalance]
-    );
-    await client.query('COMMIT');
-    inTransaction = false;
-    data = { userId, oldBalance, balance: newBalance, amount, type };
-  } catch (err) {
-    console.log('setBalanceWithLog error:', err)
-    error = err;
-    if (inTransaction) {
-      await client.query('ROLLBACK').catch((e) => console.log('setBalanceWithLog rollback error:', e));
-    }
-  } finally {
-    await client.end().catch(() => {});
+const setBalanceWithLog = ({ userName, balance, inHandOffset = 0 }) => runTransaction('setBalanceWithLog', async (query) => {
+  const targetBalance = +balance;
+  const offset = +inHandOffset || 0;
+  if (!Number.isFinite(targetBalance) || !Number.isFinite(offset)) {
+    throw new Error(`setBalanceWithLog: balance không hợp lệ (${balance}, ${inHandOffset})`);
   }
-  return { error, data };
-}
+  const res = await query(
+    'SELECT id, balance FROM accounts WHERE username = $1 FOR UPDATE',
+    [userName]
+  );
+  if (!res.rows.length) {
+    throw new Error(`setBalanceWithLog: user không tồn tại (${userName})`);
+  }
+  const userId = res.rows[0].id;
+  const oldBalance = +res.rows[0].balance || 0;
+  const delta = targetBalance - (oldBalance + offset);
+  const newBalance = oldBalance + delta;
+  const amount = Math.abs(delta);
+  const type = getTransactionType({ oldBalance, newBalance });
+  await query('UPDATE accounts SET balance = $1 WHERE id = $2 RETURNING txid_current() AS txid', [newBalance, userId]);
+  await query(
+    'INSERT INTO transaction_log (user_id, amount, type, balance_after) VALUES ($1, $2, $3, $4)',
+    [userId, amount, type, newBalance]
+  );
+  return { userId, oldBalance, balance: newBalance, amount, type };
+});
 
 // ---------- Recap 2026 (đọc 1 lần/process, xem recap.js) ----------
 // Lấy poker_log theo lô (keyset theo id) và chỉ lấy các phần JSON cần dùng
@@ -542,10 +621,9 @@ module.exports = {
   getUser,
   getInfoAccount,
   getAccountByUserName,
-  updateBalance,
+  getTransactionStatus,
   logTransaction,
-  logGame,
-  logPoker,
+  saveHandResult,
   getSummaryReport,
   getUserGameLogs,
   getPokerLogById,
