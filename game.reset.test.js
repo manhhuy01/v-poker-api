@@ -2,16 +2,10 @@ const game = require('./game')
 const db = require('./db')
 
 jest.mock('./db');
-db.updateBalance.mockResolvedValue({})
-db.logGame.mockResolvedValue({})
-db.logPoker.mockResolvedValue({ data: 1 })
 
 describe('game reset poker log', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    db.updateBalance.mockResolvedValue({})
-    db.logGame.mockResolvedValue({})
-    db.logPoker.mockResolvedValue({ data: 1 })
   })
 
   test('stores game data with actions then clears memory', async () => {
@@ -77,24 +71,16 @@ describe('game reset poker log', () => {
     game.setData(data);
     await game.reset();
 
-    expect(db.logGame.mock.calls[0][0].pokerLogId).toBe(1);
-    expect(db.logPoker).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        table: expect.objectContaining({
-          actions: [
-            { user: 'a', action: 'bet', amount: 4 },
-            { user: 'b', action: 'call', amount: 4 },
-          ],
-        }),
-      })
-    });
-
-    expect(db.logPoker.mock.calls[0][0].data.table.actions).toEqual(
-      [
-        { user: 'a', action: 'bet', amount: 4 },
-        { user: 'b', action: 'call', amount: 4 },
-      ]
-    );
+    expect(db.saveHandResult).toHaveBeenCalledTimes(1);
+    const { players, pokerLog } = db.saveHandResult.mock.calls[0][0];
+    expect(players).toEqual([
+      { userName: 'a', startBalance: 20, balance: 24, isPlaying: true },
+      { userName: 'b', startBalance: 20, balance: 20, isPlaying: true },
+    ]);
+    expect(pokerLog.table.actions).toEqual([
+      { user: 'a', action: 'bet', amount: 4 },
+      { user: 'b', action: 'call', amount: 4 },
+    ]);
 
     const newData = game.getData();
     expect(newData.table.actions).toEqual([]);
@@ -162,9 +148,7 @@ describe('game reset poker log', () => {
     game.setData(data);
     await game.reset();
 
-    expect(db.logPoker).not.toHaveBeenCalled();
-    expect(db.logGame).not.toHaveBeenCalled();
-    expect(db.updateBalance).not.toHaveBeenCalled();
+    expect(db.saveHandResult).not.toHaveBeenCalled();
   });
 
   test('restore balance when reset before game finishes', async () => {
@@ -247,10 +231,10 @@ describe('game reset poker log', () => {
       cards: [],
     });
     await game.reset(); // bàn trống: chỉ để nạp lại bộ bài đầy đủ
-    ['a', 'b', 'c'].forEach((userName, i) => {
+    for (const [i, userName] of ['a', 'b', 'c'].entries()) {
       game.addPlayer({ userName, userId: i + 1, balance: 100 });
-      game.joinTable({ userName, position: i + 1 });
-    });
+      await game.joinTable({ userName, position: i + 1 });
+    }
     const names = () => [1, 2, 3].map(p => game.getData().position[p].namePos);
     const balances = () => [1, 2, 3].map(p => game.getData().position[p].user.accBalance);
 
@@ -261,7 +245,7 @@ describe('game reset poker log', () => {
     await game.reset();
     expect(balances()).toEqual([100, 100, 100]);
     expect(names()).toEqual(before);
-    expect(db.updateBalance).not.toHaveBeenCalled();
+    expect(db.saveHandResult).not.toHaveBeenCalled();
 
     // ván chơi lại vẫn đúng vị trí blind như cũ
     expect(game.startGame().error).toBeUndefined();
@@ -283,10 +267,10 @@ describe('game reset poker log', () => {
       cards: [],
     });
     await game.reset(); // nạp lại bộ bài đầy đủ
-    ['a', 'b', 'c'].forEach((userName, i) => {
+    for (const [i, userName] of ['a', 'b', 'c'].entries()) {
       game.addPlayer({ userName, userId: i + 1, balance: 100 });
-      game.joinTable({ userName, position: i + 1 });
-    });
+      await game.joinTable({ userName, position: i + 1 });
+    }
     const seats = () => [1, 2, 3].map(p => game.getData().position[p]);
 
     expect(game.startGame().error).toBeUndefined();

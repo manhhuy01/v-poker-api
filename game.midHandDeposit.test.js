@@ -9,6 +9,8 @@ jest.mock('pg', () => ({
   Pool: jest.fn().mockImplementation(() => ({
     on: jest.fn(),
     connect: jest.fn(async () => ({
+    on: jest.fn(),
+    removeListener: jest.fn(),
     release: jest.fn(),
     query: jest.fn(async (sql, params = []) => {
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { rows: [] };
@@ -20,8 +22,11 @@ jest.mock('pg', () => ({
         Object.values(mockAccounts).find(a => a.id === params[1]).balance = params[0];
         return { rows: [] };
       }
-      if (/^update accounts set balance = \$1 where username = \$2/.test(sql)) {
-        mockAccounts[params[1]].balance = params[0];
+      if (/^SELECT id, username FROM accounts/.test(sql)) {
+        return { rows: params[0].filter(n => mockAccounts[n]).map(n => ({ id: mockAccounts[n].id, username: n })) };
+      }
+      if (/^UPDATE accounts a SET balance = v.balance/.test(sql)) {
+        params[0].forEach((id, i) => { Object.values(mockAccounts).find(x => x.id === id).balance = params[1][i]; });
         return { rows: [] };
       }
       if (/^INSERT INTO transaction_log/.test(sql)) {
@@ -30,8 +35,8 @@ jest.mock('pg', () => ({
         return { rows: [] };
       }
       if (/^INSERT INTO game_log/.test(sql)) {
-        const [user_id, amount, type, balance_after] = params;
-        mockGameLog.push({ user_id, amount, type, balance_after });
+        const [ids, amounts, types, balances] = params;
+        ids.forEach((user_id, i) => mockGameLog.push({ user_id, amount: amounts[i], type: types[i], balance_after: balances[i] }));
         return { rows: [] };
       }
       if (/^INSERT INTO poker_log/.test(sql)) return { rows: [{ id: 1042 }] };
@@ -48,7 +53,6 @@ const seat = (user, extra = {}) => ({
   user, betBalance: 0, isFold: false, namePos: '', cards: [], isThinking: false,
   isPlaying: true, winBalance: 0, showCard: false, action: '', ...extra,
 });
-const flush = () => new Promise((r) => setImmediate(r));
 
 test('all-in 20 -> set 20 mid-hand -> deposit 20 logged, hand end logs lose 20', async () => {
   mockAccounts.daodaobao = { id: 1, balance: 20 };
@@ -88,7 +92,6 @@ test('all-in 20 -> set 20 mid-hand -> deposit 20 logged, hand end logs lose 20',
   pos[2].winBalance = 40;
   game.getData().table.finish = true;
   await game.reset();
-  await flush();
   console.log.mockRestore();
 
   expect(mockGameLog).toEqual(expect.arrayContaining([

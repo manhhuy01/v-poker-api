@@ -5,6 +5,7 @@ const cookieParser = require('cookie-parser')
 
 const app = express();
 
+const asyncHandler = require('./asyncHandler')
 const auth = require('./auth')
 const game = require('./game')
 const notification = require('./notification')
@@ -56,7 +57,7 @@ app.post('/game/updateSetting', auth.decryptToken, game.authDealer, (req, res) =
   return res.send({})
 })
 
-app.post('/game/updateProfile', auth.decryptToken, game.authDealer, async (req, res, next) => {
+app.post('/game/updateProfile', auth.decryptToken, game.authDealer, asyncHandler(async (req, res, next) => {
   if (!req?.user?.isDealer && req.user.userName !== req.body.userName) {
     return res.sendStatus(401);
   }
@@ -65,48 +66,48 @@ app.post('/game/updateProfile', auth.decryptToken, game.authDealer, async (req, 
   }
   const rs = await game.updateProfile(req.body)
   if (rs?.error) {
-    return res.sendStatus(rs.status || 500)
+    return res.status(rs.status).send({ error: rs.error })
   }
   socket.updateAllPlayer();
   res.send({})
   next();
-})
+}))
 
-app.post('/game/resetBalanceAllPlayers', auth.decryptToken, game.authDealer, async (req, res) => {
+app.post('/game/resetBalanceAllPlayers', auth.decryptToken, game.authDealer, asyncHandler(async (req, res) => {
   if (!req?.user?.isDealer) {
     return res.sendStatus(401);
   }
   const rs = await game.resetBalanceAllPlayers();
   if (rs?.error) {
-    return res.sendStatus(500)
+    return res.status(rs.status).send({ error: rs.error })
   }
   socket.updateAllPlayer();
   res.send({})
-})
+}))
 
-app.post('/game/joinTable', auth.decryptToken, (req, res) => {
+app.post('/game/joinTable', auth.decryptToken, asyncHandler(async (req, res) => {
   if (!req.body.userName || Number.isNaN(+req.body.position) || req.body.position < 0) {
     return res.sendStatus(400)
   }
-  let rs = game.joinTable(req.body)
+  let rs = await game.joinTable(req.body)
   socket.updateAllPlayer();
 
-  if (rs.error) res.status(400)
+  if (rs.error) res.status(rs.status || 400)
   return res.send({ error: rs.error })
-})
+}))
 
-app.post('/game/removeFromTable', auth.decryptToken, game.authDealer, (req, res) => {
+app.post('/game/removeFromTable', auth.decryptToken, game.authDealer, asyncHandler(async (req, res) => {
   if (!req?.user?.isDealer && req.user.userName !== req.body.userName) {
     return res.sendStatus(401);
   }
   if (!req.body.userName) {
     return res.sendStatus(400)
   }
-  let rs = game.removeFromTable(req.body)
+  let rs = await game.removeFromTable(req.body)
   socket.updateAllPlayer();
-  if (rs.error) res.status(400)
+  if (rs.error) res.status(rs.status || 400)
   return res.send({ error: rs.error })
-})
+}))
 
 app.post('/game/transferDealerRole', auth.decryptToken, game.authDealer, (req, res) => {
   if (!req?.user?.isDealer) {
@@ -134,15 +135,16 @@ app.post('/game/setDealerPosition', auth.decryptToken, game.authDealer, (req, re
   return res.send({ error: rs.error })
 })
 
-app.post('/game/start', auth.decryptToken, game.authDealer, (req, res) => {
+app.post('/game/start', auth.decryptToken, game.authDealer, asyncHandler(async (req, res) => {
   if (!req?.user?.isDealer) {
     return res.sendStatus(401);
   }
-  let rs = game.startGame()
+  // chờ các lần ghi số dư đang chạy xong rồi mới chốt số dư đầu ván
+  let rs = await game.runExclusive(() => game.startGame())
   socket.updateAllPlayer();
-  if (rs.error) res.status(400)
+  if (rs.error) res.status(rs.status || 400)
   return res.send({ error: rs.error })
-})
+}))
 
 app.post('/game/shuffleCards', auth.decryptToken, game.authDealer, (req, res, next) => {
   if (!req?.user?.isDealer) {
@@ -182,19 +184,17 @@ app.post('/player/action', auth.decryptToken, (req, res) => {
   return res.status(rs.status).send(rs.body)
 })
 
-app.post('/game/reset', auth.decryptToken, game.authDealer, async (req, res) => {
+app.post('/game/reset', auth.decryptToken, game.authDealer, asyncHandler(async (req, res) => {
   if (!req?.user?.isDealer) {
     return res.sendStatus(401);
   }
-  try {
-    await game.reset()
-    socket.updateAllPlayer();
-    return res.send({})
-  } catch (error) {
-    console.error(error);
-    res.status(500).send({ error: 'Internal server error' });
+  const rs = await game.reset()
+  if (rs.error) {
+    return res.status(rs.status).send({ error: rs.error })
   }
-})
+  socket.updateAllPlayer();
+  return res.send({})
+}))
 
 app.post('/game/fold', auth.decryptToken, game.authDealer, (req, res) => {
   if (!req?.user?.isDealer) {
@@ -216,19 +216,19 @@ app.post('/game/showAllCards', auth.decryptToken, game.authDealer, (req, res) =>
   return res.send({ error: rs.error })
 })
 
-app.post('/player/tip', auth.decryptToken, (req, res, next) => {
+app.post('/player/tip', auth.decryptToken, asyncHandler(async (req, res, next) => {
   if (!req?.user) {
     return res.sendStatus(401);
   }
-  let rs = game.playerTip({ ...req.body, userName: req.user.userName })
+  let rs = await game.runExclusive(() => game.playerTip({ ...req.body, userName: req.user.userName }))
   if (rs.error) {
-    res.status(400)
+    res.status(rs.status || 400)
     return res.send({ error: rs.error })
   } 
   socket.updateAllPlayer();
   res.send({})
   next();
-})
+}))
 
 app.use(notification)
 

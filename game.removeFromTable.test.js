@@ -58,11 +58,9 @@ const createData = ({ players, positions, table = {} }) => ({
 describe('game.removeFromTable', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    db.updateBalance.mockResolvedValue({})
-    db.logGame.mockResolvedValue({})
   })
 
-  test('không cho rời bàn khi đang trong ván và chưa fold', () => {
+  test('không cho rời bàn khi đang trong ván và chưa fold', async () => {
     const players = createPlayers()
     game.setData(createData({
       players,
@@ -73,17 +71,16 @@ describe('game.removeFromTable', () => {
       table: { start: true, preFlop: true, currentBet: 2, pot: [{ users: ['a', 'b'], balance: 4 }] },
     }))
 
-    const rs = game.removeFromTable({ userName: 'a' })
+    const rs = await game.removeFromTable({ userName: 'a' })
 
     const newData = game.getData()
     expect(rs.error).toBeDefined()
     expect(newData.position[1].user.userName).toBe('a')
     expect(newData.position[1].isPlaying).toBe(true)
-    expect(db.updateBalance).not.toHaveBeenCalled()
-    expect(db.logGame).not.toHaveBeenCalled()
+    expect(db.saveHandResult).not.toHaveBeenCalled()
   })
 
-  test('cho rời bàn giữa ván khi đã fold: gom tiền đã cược vào pot và cập nhật DB', () => {
+  test('cho rời bàn giữa ván khi đã fold: gom tiền đã cược vào pot và cập nhật DB', async () => {
     const players = createPlayers()
     players[0].accBalance = 97 // đã cược 3
     game.setData(createData({
@@ -95,7 +92,7 @@ describe('game.removeFromTable', () => {
       table: { start: true, preFlop: true, currentBet: 3, pot: [{ users: ['b'], balance: 3 }] },
     }))
 
-    const rs = game.removeFromTable({ userName: 'a' })
+    const rs = await game.removeFromTable({ userName: 'a' })
 
     const newData = game.getData()
     expect(rs).toEqual({})
@@ -103,13 +100,12 @@ describe('game.removeFromTable', () => {
     // tiền đã cược của người fold vẫn phải nằm lại trong pot
     expect(newData.table.pot[0].balance).toBe(6)
     expect(players[0].accBalance).toBe(97)
-    expect(db.updateBalance).toHaveBeenCalledWith({ userName: 'a', balance: 97 })
-    expect(db.logGame).toHaveBeenCalledWith({ userId: 1, amount: 3, type: 'lose', balanceAfter: 97 })
+    expect(db.saveHandResult).toHaveBeenCalledWith({ players: [{ userName: 'a', startBalance: 100, balance: 97, isPlaying: true }] })
     // vẫn giữ account trong danh sách players (chỉ rời bàn, không logout)
     expect(newData.players.map(x => x.userName)).toContain('a')
   })
 
-  test('ván vẫn tiếp tục được sau khi người đã fold rời bàn', () => {
+  test('ván vẫn tiếp tục được sau khi người đã fold rời bàn', async () => {
     const players = createPlayers()
     players[0].accBalance = 97
     players[1].accBalance = 97
@@ -122,7 +118,7 @@ describe('game.removeFromTable', () => {
       table: { start: true, preFlop: true, currentBet: 3, pot: [{ users: [], balance: 0 }] },
     }))
 
-    game.removeFromTable({ userName: 'a' })
+    await game.removeFromTable({ userName: 'a' })
     const rs = game.playerAction({ type: 'CHECK', userName: 'b' })
 
     const newData = game.getData()
@@ -133,7 +129,7 @@ describe('game.removeFromTable', () => {
     expect(newData.position[1]).toEqual({})
   })
 
-  test('chuyển nút dealer sang ghế còn người khi người rời bàn đang giữ nút', () => {
+  test('chuyển nút dealer sang ghế còn người khi người rời bàn đang giữ nút', async () => {
     const players = createPlayers()
     players[0].accBalance = 97
     game.setData(createData({
@@ -146,7 +142,7 @@ describe('game.removeFromTable', () => {
       table: { start: true, preFlop: true, currentBet: 3, pot: [{ users: ['b'], balance: 3 }] },
     }))
 
-    game.removeFromTable({ userName: 'a' })
+    await game.removeFromTable({ userName: 'a' })
 
     const newData = game.getData()
     expect(newData.position[1]).toEqual({})
@@ -155,7 +151,7 @@ describe('game.removeFromTable', () => {
     expect(newData.position[3].namePos).toBe('')
   })
 
-  test('rời bàn khi ván đã kết thúc thì cộng winBalance và lưu số dư', () => {
+  test('rời bàn khi ván đã kết thúc thì cộng winBalance và lưu số dư', async () => {
     const players = createPlayers()
     players[0].accBalance = 60 // đã cược 40, thắng 120
     game.setData(createData({
@@ -167,17 +163,16 @@ describe('game.removeFromTable', () => {
       table: { start: true, preFlop: true, flop: ['2s', '3s', '4s'], turn: '5s', river: '6s', finish: true },
     }))
 
-    const rs = game.removeFromTable({ userName: 'a' })
+    const rs = await game.removeFromTable({ userName: 'a' })
 
     const newData = game.getData()
     expect(rs).toEqual({})
     expect(newData.position[1]).toEqual({})
     expect(players[0].accBalance).toBe(180)
-    expect(db.updateBalance).toHaveBeenCalledWith({ userName: 'a', balance: 180 })
-    expect(db.logGame).toHaveBeenCalledWith({ userId: 1, amount: 80, type: 'win', balanceAfter: 180 })
+    expect(db.saveHandResult).toHaveBeenCalledWith({ players: [{ userName: 'a', startBalance: 100, balance: 180, isPlaying: true }] })
   })
 
-  test('rời bàn khi không ở trong ván thì không ghi DB', () => {
+  test('rời bàn khi không ở trong ván thì không ghi DB', async () => {
     const players = createPlayers()
     game.setData(createData({
       players,
@@ -187,20 +182,19 @@ describe('game.removeFromTable', () => {
       },
     }))
 
-    const rs = game.removeFromTable({ userName: 'a' })
+    const rs = await game.removeFromTable({ userName: 'a' })
 
     const newData = game.getData()
     expect(rs).toEqual({})
     expect(newData.position[1]).toEqual({})
-    expect(db.updateBalance).not.toHaveBeenCalled()
-    expect(db.logGame).not.toHaveBeenCalled()
+    expect(db.saveHandResult).not.toHaveBeenCalled()
   })
 
-  test('báo lỗi khi người chơi không ở trên bàn', () => {
+  test('báo lỗi khi người chơi không ở trên bàn', async () => {
     const players = createPlayers()
     game.setData(createData({ players, positions: {} }))
 
-    const rs = game.removeFromTable({ userName: 'a' })
+    const rs = await game.removeFromTable({ userName: 'a' })
 
     expect(rs.error).toBeDefined()
   })

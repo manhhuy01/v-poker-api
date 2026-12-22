@@ -74,6 +74,47 @@ const POSITION = {
   action: '',
 }
 
+// ===== Ghi số dư xuống DB =====
+// Mọi thao tác đọc/ghi số dư chạy lần lượt trong một hàng đợi, và bộ nhớ chỉ đổi sau khi DB
+// đã commit. Nhờ vậy lần ghi của ván trước không thể đè lên lần reset số dư bấm sau đó, và
+// DB lỗi thì bàn giữ nguyên để bấm lại.
+const SAVE_ERROR = 'Chưa lưu được vào DB, dữ liệu giữ nguyên, vui lòng thử lại';
+let balanceQueue = Promise.resolve();
+// Lần ghi bị mất kết nối đúng lúc COMMIT mà chưa hỏi lại được DB: { txid, apply }.
+let unknownCommit = null;
+
+const settleUnknownCommit = async () => {
+  if (!unknownCommit) return {};
+  const { txid, apply } = unknownCommit;
+  const { data: status } = await db.getTransactionStatus({ txid });
+  if (status !== 'committed' && status !== 'aborted') {
+    return { error: SAVE_ERROR, status: 503 };
+  }
+  unknownCommit = null;
+  if (status === 'committed') apply();
+  return {};
+};
+
+const runExclusive = (fn) => {
+  const result = balanceQueue.then(async () => {
+    const settled = await settleUnknownCommit();
+    return settled.error ? settled : fn();
+  });
+  balanceQueue = result.catch(() => {});
+  return result;
+};
+
+// write() ghi DB; apply() đổi bộ nhớ, chỉ chạy khi DB đã commit.
+const saveThenApply = async (write, apply) => {
+  const rs = await write();
+  if (rs?.error) {
+    if (rs.unknownTxid) unknownCommit = { txid: rs.unknownTxid, apply };
+    return { error: SAVE_ERROR, status: 500 };
+  }
+  apply();
+  return {};
+};
+
 const setData = (d) => {
   clearTurnTimer();
   data = d;
@@ -224,6 +265,25 @@ const addPlayer = ({ userName, userId, balance }) => {
   setDealer(userName);
 }
 
+// Người vừa kết nối: đọc số dư từ DB rồi thêm vào phòng. Nằm trong hàng đợi để không đọc
+// trúng số dư cũ khi một lần ghi khác chưa xong. DB lỗi thì không thêm: thêm với số dư 0 sẽ
+// ghi đè số dư thật ở lần lưu sau.
+const loadPlayer = async ({ userName }) => {
+  const isLoaded = () => data.players.some(x => x.userName === userName);
+  if (isLoaded()) {
+    addPlayer({ userName });
+    return {};
+  }
+  return runExclusive(async () => {
+    const info = isLoaded() ? {} : await db.getInfoAccount({ userName });
+    if (info.error) {
+      return { error: info.error, notFound: info.data === null };
+    }
+    addPlayer({ userName, userId: info.data?.id, balance: info.data?.balance });
+    return {};
+  });
+}
+
 const getRoomInfo = ({ userName, showDownAt }) => {
   let newData = JSON.parse(JSON.stringify(data));
   delete newData.cards
@@ -307,51 +367,49 @@ const updateSetting = ({ smallBlind, turnTimerEnabled, turnTimeoutSec }) => {
   }
 }
 
-const updateProfile = async ({ userName, accBalance }) => {
+const updateProfile = ({ userName, accBalance }) => runExclusive(async () => {
   let player = data.players.find(x => x.userName === userName)
   if (!player) {
     console.log('update profile err no player')
     return { error: 'Không tìm thấy người chơi', status: 404 };
   }
   const newBalance = +accBalance;
-  // Đang trong ván (đã start, chưa reset): DB vẫn giữ số dư đầu ván, tiền cược chỉ được
+  // Đang chơi trong ván (đã start, chưa reset): DB vẫn giữ số dư đầu ván, tiền cược chỉ được
   // ghi xuống DB ở reset(). Phải truyền phần chênh trong ván để DB tính đúng amount.
-  const isSeated = Object.values(data.position).some(x => x?.user?.userName === userName);
-  const isInHand = !!(isSeated && data.table.start && player.startBalance !== undefined);
+  // Người ngồi chờ ván sau (isPlaying = false) không có phần chênh này.
+  const isInHand = !!data.table.start &&
+    Object.values(data.position).some(x => x?.user?.userName === userName && x.isPlaying);
   const inHandOffset = isInHand ? (player.accBalance || 0) - player.startBalance : 0;
   // delta chốt trước khi await để bộ nhớ dịch đúng bằng phần DB đã ghi.
   const delta = newBalance - (player.accBalance || 0);
   // Update balance + ghi transaction_log trong 1 DB transaction; amount/type tính từ
-  // balance trong DB. Chỉ cập nhật bộ nhớ khi DB đã thành công.
-  const rs = await db.setBalanceWithLog({ userName, balance: newBalance, inHandOffset });
-  if (rs?.error) {
-    console.log('update profile err db', rs.error);
-    return { error: rs.error };
-  }
-  // Nạp/rút giữa ván: dời startBalance theo cùng delta (= số dư DB mới) để reset() vẫn
-  // log win/lose của ván đúng và thu hồi ván (undo) trả về đúng số dư đã nạp/rút.
-  if (isInHand && delta !== 0) {
-    player.startBalance += delta;
-  }
-  player.accBalance = (player.accBalance || 0) + delta;
-  return {};
-}
+  // balance trong DB.
+  return saveThenApply(
+    () => db.setBalanceWithLog({ userName, balance: newBalance, inHandOffset }),
+    () => {
+      // Nạp/rút giữa ván: dời startBalance theo cùng delta (= số dư DB mới) để reset() vẫn
+      // log win/lose của ván đúng và thu hồi ván (undo) trả về đúng số dư đã nạp/rút.
+      if (isInHand) {
+        player.startBalance += delta;
+      }
+      player.accBalance = (player.accBalance || 0) + delta;
+    }
+  );
+});
 
 const getAllPlayers = () => data.players;
 
-const joinTable = ({ userName, position }) => {
+const joinTable = ({ userName, position }) => runExclusive(async () => {
   let player = data.players.find(x => x.userName === userName)
-  if (!player) return;
+  if (!player) return { error: 'Không tìm thấy người chơi' };
   if (data.position[position].user) {
     return { error: 'Chỗ này có người rồi' }
   }
   // nếu chỗ khác có chính user này thì tự remove ra 
   let result = {};
-  Object.keys(data.position).forEach((p) => {
-    if (data.position[p].user?.userName === userName) {
-      result = removeFromTable({ userName })
-    }
-  })
+  if (Object.values(data.position).some(x => x.user?.userName === userName)) {
+    result = await leaveSeat({ userName })
+  }
   if (result.error) {
     return result;
   }
@@ -368,7 +426,7 @@ const joinTable = ({ userName, position }) => {
     updatePositionNames();
   }
   return {}
-}
+})
 
 const findNextOccupiedPosition = ({ position }) => {
   const totalPosition = Object.keys(data.position).length;
@@ -382,7 +440,10 @@ const findNextOccupiedPosition = ({ position }) => {
   return undefined;
 }
 
-const removeFromTable = ({ userName }) => {
+const removeFromTable = ({ userName }) => runExclusive(() => leaveSeat({ userName }));
+
+// Chỉ gọi bên trong runExclusive.
+const leaveSeat = async ({ userName }) => {
   let position = Object.keys(data.position).find(x => data.position[x]?.user?.userName === userName);
   if (!position) return { error: 'Không tim thấy ng này trên bàn' }
 
@@ -395,43 +456,37 @@ const removeFromTable = ({ userName }) => {
     return { error: 'Đang trong ván bài, chỉ được rời bàn sau khi đã fold' }
   }
 
-  const user = playerPosition.user
-  const isDealerPosition = playerPosition.namePos === 'D'
-
-  if (playerPosition.isPlaying) {
-    // betBalance chưa được gom vào pot ngay mà đợi hết vòng cược, nên trước khi
-    // xoá ghế phải gom phần tiền đã cược vào pot để tiền của ván không bị mất.
-    const betBalance = playerPosition.betBalance || 0;
-    if (betBalance > 0) {
-      if (playerPosition.isFold) {
+  // reset() chỉ cập nhật DB cho những ghế còn trên bàn, nên người rời bàn giữa ván phải
+  // lưu số dư + log game ngay tại đây.
+  if (playerPosition.isPlaying && data.table.start) {
+    const { user } = playerPosition
+    // Đã fold thì tiền đã cược thuộc về pot; ván xong mà chưa reset thì nhận lại tiền chưa
+    // được gom và tiền thắng.
+    const balance = user.accBalance + (playerPosition.winBalance || 0) +
+      (playerPosition.isFold ? 0 : (playerPosition.betBalance || 0));
+    return saveThenApply(
+      () => db.saveHandResult({
+        players: [{ userName, startBalance: user.startBalance, balance, isPlaying: true }],
+      }),
+      () => {
+        // betBalance đọc lại lúc này: ván có thể đã gom pot trong lúc chờ DB.
         const currentPot = data.table.pot[data.table.pot.length - 1];
-        if (currentPot) {
-          currentPot.balance += betBalance;
+        if (playerPosition.isFold && playerPosition.betBalance > 0 && currentPot) {
+          currentPot.balance += playerPosition.betBalance;
         }
-      } else {
-        // ván đã kết thúc nhưng chưa reset: trả lại tiền chưa được gom
-        user.accBalance += betBalance;
+        user.accBalance = balance;
+        user.startBalance = balance;
+        clearSeat(position);
       }
-      playerPosition.betBalance = 0;
-    }
-    if (playerPosition.winBalance > 0) {
-      user.accBalance += playerPosition.winBalance;
-      playerPosition.winBalance = 0;
-    }
-    // reset() chỉ cập nhật DB cho những ghế còn trên bàn, nên người rời bàn giữa ván
-    // phải tự cập nhật số dư + ghi log game tại đây, tránh bị hoàn tiền khi login lại.
-    if (data.table.start) {
-      if (user.userId && user.startBalance !== undefined) {
-        const amount = user.startBalance - user.accBalance;
-        if (amount > 0) {
-          db.logGame({ userId: user.userId, amount, type: 'lose', balanceAfter: user.accBalance });
-        } else if (amount < 0) {
-          db.logGame({ userId: user.userId, amount: -amount, type: 'win', balanceAfter: user.accBalance });
-        }
-      }
-      db.updateBalance({ userName: user.userName, balance: user.accBalance });
-    }
+    );
   }
+
+  clearSeat(position);
+  return {}
+}
+
+const clearSeat = (position) => {
+  const isDealerPosition = data.position[position].namePos === 'D'
 
   if (+data.table.turnTimer?.position === +position) {
     clearTurnTimer();
@@ -461,8 +516,6 @@ const removeFromTable = ({ userName }) => {
   if (canUpdatePositionNames()) {
     updatePositionNames();
   }
-
-  return {}
 }
 
 const transferDealerRole = ({ userName }) => {
@@ -1239,14 +1292,40 @@ const playerAction = ({ userName, type, betBalance = 0, isAllIn = false, isAuto 
   return rs;
 }
 
-const reset = async () => {
-  let pokerLogId = null;
-  const shouldLogGame = !!data.table.finish;
-  if (shouldLogGame) {
-    const rs = await db.logPoker({ data: JSON.parse(JSON.stringify(data)) });
-    pokerLogId = rs?.data || null;
-  }
+const reset = () => {
+  const table = data.table;
+  return runExclusive(async () => {
+    // Bấm nhiều lần: lần đầu đã dọn đúng ván này rồi (bàn đã có table mới).
+    if (data.table !== table) return {};
 
+    if (!data.table.finish) {
+      clearTable();
+      return {};
+    }
+
+    const balances = {};
+    const players = [];
+    Object.keys(data.position).forEach(p => {
+      const { user, winBalance, betBalance, isPlaying } = data.position[p];
+      if (!user) return;
+      balances[p] = user.accBalance + (winBalance || 0) + (betBalance || 0);
+      players.push({
+        userName: user.userName,
+        startBalance: user.startBalance,
+        balance: balances[p],
+        isPlaying: !!isPlaying,
+      });
+    })
+    return saveThenApply(
+      () => db.saveHandResult({ players, pokerLog: JSON.parse(JSON.stringify(data)) }),
+      () => clearTable(balances)
+    );
+  });
+}
+
+// Dọn bàn cho ván mới. balances: số dư cuối ván theo ghế, đã lưu DB; bỏ trống khi thu hồi ván
+// đang chơi dở.
+const clearTable = (balances) => {
   // Thu hồi ván đang chơi dở (đã bắt đầu, chưa kết thúc): ván bị huỷ nên giữ nguyên
   // nút dealer, ván chơi lại phải đúng D/SB/BB như cũ. Chỉ chuyển nút khi ván đã xong.
   const isUndoHand = !!data.table.start && !data.table.finish;
@@ -1260,30 +1339,17 @@ const reset = async () => {
   // trước khi reset từng ghế (reset giữ lại namePos của ghế).
   updatePositionNames();
   Object.keys(data.position).forEach(p => {
-    if (data.position[p].user) {
-
-      const oldAccBalance = data.position[p].user.startBalance;
-      const newAccBalance = data.position[p].user.accBalance + ((data.position[p].winBalance || 0) + (data.position[p].betBalance || 0));
-
-      if (shouldLogGame && data.position[p].isPlaying) {
-        if (oldAccBalance > newAccBalance) {
-          db.logGame({ userId: data.position[p].user.userId, amount: oldAccBalance - newAccBalance, type: 'lose', balanceAfter: newAccBalance, pokerLogId });
-        } else if (oldAccBalance < newAccBalance) {
-          db.logGame({ userId: data.position[p].user.userId, amount: newAccBalance - oldAccBalance, type: 'win', balanceAfter: newAccBalance, pokerLogId });
-        }
-      }
-      if (shouldLogGame) {
-        data.position[p].user.accBalance = newAccBalance;
-        data.position[p].user.startBalance = newAccBalance;
-        db.updateBalance({ userName: data.position[p].user.userName, balance: data.position[p].user.accBalance })
-      } else {
-        data.position[p].user.accBalance = data.position[p].user.startBalance;
-      }
+    const { user, isPlaying, namePos } = data.position[p];
+    if (user && balances) {
+      user.accBalance = balances[p];
+      user.startBalance = balances[p];
+    } else if (user && isUndoHand && isPlaying) {
+      user.accBalance = user.startBalance;
     }
     data.position[p] = {
       ...POSITION,
-      user: data.position[p].user,
-      namePos: data.position[p].namePos,
+      user,
+      namePos,
     }
   })
   clearTurnTimer();
@@ -1354,22 +1420,35 @@ const playerTip = ({ tip, userName }) => {
   return {}
 }
 
-const resetBalanceAllPlayers = async () => {
-  const rs = await db.resetBalanceAllPlayers();
-  if (rs?.error) {
-    return { error: rs.error };
+let pendingBalanceReset = null;
+const resetBalanceAllPlayers = () => {
+  // Bấm nhiều lần khi lần trước chưa xong: dùng chung kết quả, không ghi log lần nữa.
+  if (!pendingBalanceReset) {
+    pendingBalanceReset = runExclusive(async () => {
+      // Kết quả ván chưa nằm trong DB: đưa số dư về 0 lúc này thì tiền của ván sẽ được ghi
+      // sau lần reset, làm sai kỳ báo cáo mới.
+      if (data.table.start) {
+        return { error: 'Đang có ván bài, bấm "Thu dọn" xong rồi mới reset số dư', status: 400 };
+      }
+      return saveThenApply(() => db.resetBalanceAllPlayers(), () => {
+        const seated = Object.values(data.position).map(x => x.user).filter(Boolean);
+        [...data.players, ...seated].forEach(user => {
+          user.accBalance = 0;
+          user.startBalance = 0;
+        })
+      });
+    }).finally(() => { pendingBalanceReset = null; });
   }
-  Object.keys(data.players).forEach(p => {
-    data.players[p].accBalance = 0;
-  })
-  return {};
+  return pendingBalanceReset;
 }
 
 module.exports = {
   setData,
   getData,
   authDealer,
+  runExclusive,
   addPlayer,
+  loadPlayer,
   setDealer,
   getRoomInfo,
   updateSetting,

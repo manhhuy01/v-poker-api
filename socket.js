@@ -2,7 +2,6 @@ const tokenCache = require('./tokenCache')
 const game = require('./game')
 const chat = require('./chat')
 const charm = require('./charm')
-const db = require('./db')
 const { runPlayerAction } = require('./playerAction')
 const utils = require('./utils.js')
 const { socketCorsOptions } = require('./corsConfig')
@@ -180,10 +179,19 @@ const init = (http) => {
       })
       socket.emit('actionReady')
 
-      let info = await db.getInfoAccount({ userName })
+      const loaded = await game.loadPlayer({ userName })
+      if (loaded.error) {
+        if (loaded.notFound) {
+          socket.emit('auth_error');
+          socket.disconnect(true);
+        } else {
+          // DB lỗi tạm thời: ngắt ở tầng transport để client tự kết nối lại, không về /login.
+          socket.conn.close();
+        }
+        return;
+      }
       socket.join(defaultRoom)
       socket.join(userName);
-      game.addPlayer({ userName, userId: info?.data?.id, balance: info?.data?.balance })
       updateAllPlayer();
       io.to(defaultRoom).emit('chat', chat.getData());
 

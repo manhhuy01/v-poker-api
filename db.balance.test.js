@@ -8,7 +8,7 @@ jest.mock('pg', () => ({
     on: jest.fn(),
     connect: async () => {
       await mockConnect();
-      return { query: mockQuery, release: mockEnd };
+      return { query: mockQuery, release: mockEnd, on: jest.fn(), removeListener: jest.fn() };
     },
   })),
 }));
@@ -94,7 +94,7 @@ describe('db.setBalanceWithLog', () => {
   test('rolls back and returns error when insert fails', async () => {
     mockQuery.mockImplementation(async (sql) => {
       if (/^SELECT id, balance FROM accounts/.test(sql)) return { rows: [{ id: 7, balance: '10' }] };
-      if (/INSERT INTO transaction_log/.test(sql)) throw new Error('boom');
+      if (/INSERT INTO transaction_log/.test(sql)) throw Object.assign(new Error('boom'), { code: '23514' });
       return { rows: [] };
     });
     const rs = await db.setBalanceWithLog({ userName: 'viet', balance: 30 });
@@ -131,7 +131,8 @@ describe('db.resetBalanceAllPlayers', () => {
   test('logs the old balance, not the RETURNING value of the update', async () => {
     const rs = await db.resetBalanceAllPlayers();
     expect(rs.error).toBeNull();
-    const sql = mockQuery.mock.calls[0][0];
+    expect(sqls()).toEqual(['BEGIN', db.RESET_BALANCE_ALL_PLAYERS_SQL, 'COMMIT']);
+    const sql = mockQuery.mock.calls[1][0];
     expect(sql).toBe(db.RESET_BALANCE_ALL_PLAYERS_SQL);
     expect(sql).toMatch(/SELECT id, balance FROM accounts FOR UPDATE/);
     expect(sql).toMatch(/RETURNING a\.id, COALESCE\(old\.balance, 0\) AS old_balance/);
@@ -158,7 +159,7 @@ describe('db pool', () => {
   test('SQL error: connection is returned to the pool for reuse', async () => {
     const err = Object.assign(new Error('dup'), { code: '23505' });
     mockQuery.mockRejectedValue(err);
-    await db.logGame({ userId: 1, amount: 1, type: 'win', balanceAfter: 1 });
+    await db.logTransaction({ userId: 1, amount: 1, type: 'deposit', balanceAfter: 1 });
     expect(mockEnd).toHaveBeenCalledTimes(1);
     expect(mockEnd.mock.calls[0][0]).toBeUndefined();
   });
@@ -166,13 +167,13 @@ describe('db pool', () => {
   test('connection-level error: connection is destroyed, not reused', async () => {
     const err = Object.assign(new Error('reset'), { code: 'ECONNRESET' });
     mockQuery.mockRejectedValue(err);
-    await db.logGame({ userId: 1, amount: 1, type: 'win', balanceAfter: 1 });
+    await db.logTransaction({ userId: 1, amount: 1, type: 'deposit', balanceAfter: 1 });
     expect(mockEnd).toHaveBeenCalledWith(true);
   });
 
   test('success: connection released normally', async () => {
     mockQuery.mockResolvedValue({ rows: [] });
-    await db.updateBalance({ userName: 'a', balance: 1 });
+    await db.logTransaction({ userId: 1, amount: 1, type: 'deposit', balanceAfter: 1 });
     expect(mockEnd).toHaveBeenCalledTimes(1);
     expect(mockEnd.mock.calls[0][0]).toBeUndefined();
   });

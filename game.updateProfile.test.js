@@ -39,9 +39,6 @@ describe('game.updateProfile', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     db.setBalanceWithLog.mockResolvedValue({ error: null, data: {} });
-    db.updateBalance.mockResolvedValue({});
-    db.logGame.mockResolvedValue({});
-    db.logPoker.mockResolvedValue({ data: 99 });
     db.resetBalanceAllPlayers.mockResolvedValue({ error: null });
   });
 
@@ -112,10 +109,10 @@ describe('game.updateProfile', () => {
 
     await game.reset();
 
-    const aLog = db.logGame.mock.calls.find(([x]) => x.userId === 1)[0];
-    expect(aLog).toMatchObject({ type: 'lose', amount: 20, balanceAfter: 20 });
-    const bLog = db.logGame.mock.calls.find(([x]) => x.userId === 2)[0];
-    expect(bLog).toMatchObject({ type: 'win', amount: 20, balanceAfter: 70 });
+    expect(db.saveHandResult.mock.calls[0][0].players).toEqual([
+      { userName: 'a', startBalance: 40, balance: 20, isPlaying: true },
+      { userName: 'b', startBalance: 50, balance: 70, isPlaying: true },
+    ]);
     expect(a.accBalance).toBe(20);
   });
 
@@ -134,7 +131,7 @@ describe('game.updateProfile', () => {
     expect(a.startBalance).toBe(40);
 
     await game.reset(); // undo: ván chưa finish
-    expect(db.logGame).not.toHaveBeenCalled();
+    expect(db.saveHandResult).not.toHaveBeenCalled();
     expect(a.accBalance).toBe(40);
     expect(b.accBalance).toBe(50);
   });
