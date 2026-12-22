@@ -286,6 +286,54 @@ suite('số dư và report với Postgres thật', () => {
     await expectSaved(expected)
   })
 
+  describe("loại log 'set' trong transaction_log", () => {
+    const runFile = async (name) => sql.query(fs.readFileSync(path.join(__dirname, 'scripts/migrations', name), 'utf8'))
+    const MIGRATION = '2026-12-22_transaction_log_type_set'
+    const setRows = () => rows("SELECT amount, balance_after FROM transaction_log WHERE type = 'set'")
+    const setBalance = async (accBalance) => (await post('/game/updateProfile', { userName: 'a', accBalance })).status
+
+    afterAll(() => runFile(`${MIGRATION}.sql`))
+
+    test('ràng buộc cũ: chỉ lỗi khi đặt đúng số đang có (khác 0), các thao tác khác vẫn chạy', async () => {
+      await runFile(`${MIGRATION}.rollback.sql`)
+      expect(await setBalance(100)).toBe(500)
+      expect(await dbBalances()).toMatchObject({ a: 100 })
+      expect(await setBalance(120)).toBe(200)
+      expect(await setBalance(0)).toBe(200)
+      expect(await setBalance(0)).toBe(200) // 0 -> 0 ghi withdraw 0
+      expect((await post('/game/resetBalanceAllPlayers')).status).toBe(200)
+      expect((await post('/game/resetBalanceAllPlayers')).status).toBe(200) // mọi người đang ở 0
+      for (const who of ['a', 'b']) expect((await post('/game/updateProfile', { userName: who, accBalance: 100 })).status).toBe(200)
+      expect((await post('/game/joinTable', { userName: 'a', position: 3 })).status).toBe(200)
+      expect((await post('/game/joinTable', { userName: 'a', position: 1 })).status).toBe(200)
+      const expected = await playHand()
+      expect((await post('/game/reset')).status).toBe(200)
+      await settle()
+      expect(await dbBalances()).toMatchObject(expected)
+    })
+
+    test('sau migration (chạy lại nhiều lần): ghi được, report không đổi', async () => {
+      await runFile(`${MIGRATION}.rollback.sql`)
+      const expected = await playHand()
+      expect((await post('/game/reset')).status).toBe(200)
+      const before = await report()
+      for (let i = 0; i < 2; i++) await runFile(`${MIGRATION}.sql`)
+      expect(await setBalance(expected.a)).toBe(200)
+      expect((await setRows()).map((r) => [+r.amount, +r.balance_after])).toEqual([[0, expected.a]])
+      expect(await report()).toEqual(before)
+      await expectSaved(expected)
+
+      // quay lui giữ dòng đã ghi, chỉ chặn dòng mới
+      for (let i = 0; i < 2; i++) await runFile(`${MIGRATION}.rollback.sql`)
+      expect(await setRows()).toHaveLength(1)
+      expect(await setBalance(expected.a)).toBe(500)
+      await expect(sql.query("INSERT INTO transaction_log (user_id, amount, type) VALUES (1, 0, 'khac')")).rejects.toMatchObject({ code: '23514' })
+      await runFile(`${MIGRATION}.sql`)
+      expect(await setBalance(expected.a)).toBe(200)
+      expect(await report()).toEqual(before)
+    })
+  })
+
   test('người vào phòng lúc DB lỗi: tự kết nối lại, không bị ghi đè số dư', async () => {
     await sql.query("UPDATE accounts SET balance = 77 WHERE username = 'late'")
     setMode('down')
