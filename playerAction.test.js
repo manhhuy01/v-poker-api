@@ -195,7 +195,7 @@ describe('giữa hai đường', () => {
     expect(await rest(tokens[waiting], { type: 'CALL', actionId: 'same' })).toEqual({ status: 400, error: 'Chưa tới lượt' })
   })
 
-  test('tài khoản "a|x" không action được thay cho "a"', async () => {
+  test('danh tính qua socket giống hệt REST', async () => {
     const guest = await connect(tokens['a|x'])
     const rs = await new Promise((r) => guest.socket.emit('playerAction', { type: 'FOLD' }, r))
     expect(rs).toEqual(await rest(tokens['a|x'], { type: 'FOLD' }))

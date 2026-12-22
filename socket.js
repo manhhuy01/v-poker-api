@@ -153,7 +153,6 @@ const init = (http) => {
       const token = socket.handshake.query.token;
       let userName;
       // Danh tính dùng cho action: nguyên chuỗi trong token, giống hệt REST (auth.decryptToken).
-      // Không dùng bản split('|'), nếu không tài khoản tên "a|x" sẽ action được thay cho "a".
       let actionUserName;
       try {
         actionUserName = tokenCache.decryptToken(token) || ''
