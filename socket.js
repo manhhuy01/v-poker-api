@@ -12,6 +12,9 @@ let chainUpdate = false;
 
 const defaultRoom = 'v-poker-room-1'
 
+// Payload do client gửi có thể thiếu hoặc sai kiểu; lỗi trong handler socket làm dừng process.
+const toObject = (payload) => (payload && typeof payload === 'object' ? payload : {})
+
 const updateGame = (userName) => {
   let data = game.getRoomInfo({ userName })
   io.to(userName).emit('data', data);
@@ -152,11 +155,9 @@ const init = (http) => {
     try {
       const token = socket.handshake.query.token;
       let userName;
-      // Danh tính dùng cho action: nguyên chuỗi trong token, giống hệt REST (auth.decryptToken).
-      let actionUserName;
       try {
-        actionUserName = tokenCache.decryptToken(token) || ''
-        userName = actionUserName.split('|')[0]
+        // Nguyên chuỗi trong token, giống hệt REST (auth.decryptToken).
+        userName = tokenCache.decryptToken(token)
       } catch (err) {
         userName = undefined;
       }
@@ -174,7 +175,7 @@ const init = (http) => {
       // Đăng ký trước khi chờ DB, rồi báo 'actionReady' để client biết server này nhận action
       // qua socket (server cũ không gửi -> client dùng REST).
       socket.on('playerAction', (payload, ack) => {
-        const rs = runPlayerAction({ userName: actionUserName, payload })
+        const rs = runPlayerAction({ userName, payload })
         if (typeof ack === 'function') ack({ status: rs.status, ...rs.body })
         publishPlayerAction(rs)
       })
@@ -187,8 +188,10 @@ const init = (http) => {
       updateAllPlayer();
       io.to(defaultRoom).emit('chat', chat.getData());
 
-      socket.on('sendMessage', ({ message, userName }) => {
-        chat.setMessage({ message, userName })
+      socket.on('sendMessage', (payload) => {
+        const { message, userName: sender } = toObject(payload)
+        if (typeof message !== 'string' || !message || typeof sender !== 'string') return
+        chat.setMessage({ message, userName: sender })
         let players = game.getAllPlayers();
         players.forEach((player) => {
           io.to(player.userName).emit('chat', chat.getData());
@@ -196,7 +199,8 @@ const init = (http) => {
       })
 
       // userName comes from the verified token, not from the client payload.
-      socket.on('sendCharm', ({ type, value } = {}) => {
+      socket.on('sendCharm', (payload) => {
+        const { type, value } = toObject(payload)
         const rs = charm.createCharm({ userName, type, value })
         if (rs.charm) {
           io.to(defaultRoom).emit('charm', rs.charm)

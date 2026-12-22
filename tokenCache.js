@@ -10,12 +10,19 @@
 // - Giới hạn số phần tử (LRU theo thứ tự chèn của Map) + TTL để bộ nhớ luôn có trần.
 const Cryptr = require('cryptr');
 
-const SECRET = 'manhhuy-v-poker-keys';
+// Bắt buộc đặt qua env, không có mặc định: thiếu thì server dừng ngay lúc khởi động.
+const MIN_SECRET_LENGTH = 32;
+const SECRET = process.env.TOKEN_SECRET;
+if (!SECRET || SECRET.length < MIN_SECRET_LENGTH) {
+  throw new Error(`Thiếu biến môi trường TOKEN_SECRET (tối thiểu ${MIN_SECRET_LENGTH} ký tự), xem README.md`);
+}
+
+const tokenCryptr = new Cryptr(SECRET);
 const DEFAULT_MAX_ENTRIES = 1000;
 const DEFAULT_TTL_MS = 60 * 60 * 1000; // 1 giờ
 
 const createTokenCache = ({
-  cryptr = new Cryptr(SECRET),
+  cryptr = tokenCryptr,
   maxEntries = DEFAULT_MAX_ENTRIES,
   ttlMs = DEFAULT_TTL_MS,
   now = Date.now,
@@ -52,8 +59,11 @@ const createTokenCache = ({
 
 const defaultCache = createTokenCache();
 
+const createToken = (userName) => tokenCryptr.encrypt(userName);
+
 module.exports = {
   createTokenCache,
+  createToken,
   decryptToken: defaultCache.decrypt,
   defaultCache,
 };

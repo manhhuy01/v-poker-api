@@ -9,7 +9,7 @@ const { io } = require('socket.io-client')
 const db = require('./db')
 const game = require('./game')
 
-const cryptr = new Cryptr('manhhuy-v-poker-keys')
+const cryptr = new Cryptr(process.env.TOKEN_SECRET)
 const NAMES = ['a', 'b', 'c']
 const tokens = Object.fromEntries([...NAMES, 'a|x'].map((n) => [n, cryptr.encrypt(n)]))
 

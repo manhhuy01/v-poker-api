@@ -5,6 +5,7 @@ const cookieParser = require('cookie-parser')
 
 const app = express();
 
+const asyncHandler = require('./asyncHandler')
 const auth = require('./auth')
 const game = require('./game')
 const notification = require('./notification')
@@ -30,12 +31,14 @@ socket.init(http);
 
 
 app.get('/', (req, res) => res.send('hello'));
-app.post('/register', auth.register)
-app.post('/login', auth.login)
-app.get('/acc/info', auth.decryptToken, auth.getInfo)
-app.get('/report/summary', auth.decryptToken, report.getSummaryReport)
-app.get('/report/game-logs/:userId', auth.decryptToken, report.getUserGameLogs)
-app.get('/report/game/:pokerLogId', auth.decryptToken, report.getPokerLog)
+app.post('/register', asyncHandler(auth.register))
+app.post('/login', asyncHandler(auth.login))
+app.get('/acc/info', auth.decryptToken, asyncHandler(auth.getInfo))
+app.get('/report/summary', auth.decryptToken, asyncHandler(report.getSummaryReport))
+app.get('/report/game-logs/:userId', auth.decryptToken, asyncHandler(report.getUserGameLogs))
+app.get('/report/game/:pokerLogId', auth.decryptToken, asyncHandler(report.getPokerLog))
+// Các route này đọc req.user của người gọi nên bắt buộc đăng nhập.
+app.post(['/game/updateProfile', '/game/removeFromTable'], auth.decryptToken, auth.requireUser)
 // Recap 2026: công khai, không cần token (ai có link cũng xem được).
 app.get('/recap/2026/users', recap.getUsers)
 app.get('/recap/2026/user/:userName', recap.getUser)

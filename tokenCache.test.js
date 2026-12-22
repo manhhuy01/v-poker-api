@@ -1,7 +1,8 @@
+const { spawnSync } = require('child_process')
 const Cryptr = require('cryptr')
-const { createTokenCache, decryptToken } = require('./tokenCache')
+const { createTokenCache, createToken, decryptToken } = require('./tokenCache')
 
-const SECRET = 'manhhuy-v-poker-keys'
+const SECRET = process.env.TOKEN_SECRET
 const real = new Cryptr(SECRET)
 
 // cryptr giả: đếm số lần decrypt thật, token 'bad*' thì throw như cryptr thật
@@ -23,6 +24,23 @@ describe('tokenCache', () => {
     const token = real.encrypt('alice')
     expect(decryptToken(token)).toBe('alice')
     expect(decryptToken(token)).toBe('alice')
+  })
+
+  test('createToken tạo token đọc lại được', () => {
+    expect(decryptToken(createToken('alice'))).toBe('alice')
+  })
+
+  test('không nhận token tạo bằng khoá khác', () => {
+    const token = new Cryptr('another-secret-another-secret-1234').encrypt('alice')
+    expect(() => decryptToken(token)).toThrow()
+  })
+
+  test.each([[undefined], [''], ['short']])('TOKEN_SECRET=%s: dừng ngay lúc khởi động', (value) => {
+    const env = { ...process.env, TOKEN_SECRET: value }
+    if (value === undefined) delete env.TOKEN_SECRET
+    const rs = spawnSync(process.execPath, ['-e', "require('./tokenCache')"], { cwd: __dirname, env, encoding: 'utf8' })
+    expect(rs.status).not.toBe(0)
+    expect(rs.stderr).toContain('TOKEN_SECRET')
   })
 
   test('token sai vẫn throw như cũ (secret thật)', () => {

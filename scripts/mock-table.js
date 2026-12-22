@@ -5,7 +5,7 @@
 //
 //   API=http://localhost:7001 TIMER_SEC=10 node scripts/mock-table.js
 //
-// - Đăng ký (hoặc đăng nhập) user `huy` / 123456 và 3 bot: bot_an, bot_binh, bot_chi.
+// - Đăng ký (hoặc đăng nhập) user `huy` / 123456 và 3 bot: botan, botbinh, botchi.
 // - `huy` vào phòng trước nên làm dealer; ngồi ghế 1, bot ngồi ghế 3/5/7, mỗi người 200.
 // - Setting: bật timer TIMER_SEC giây/lượt; tự bắt đầu ván, hết ván thì tự reset + chia ván mới.
 // - Bot tới lượt: ~50% cố tình để hết giờ (server tự FOLD/CHECK), còn lại tự CHECK/CALL sau 2-4s.
@@ -16,8 +16,8 @@ const API = process.env.API || 'http://localhost:7001'
 const TIMER_SEC = +process.env.TIMER_SEC || 10
 const PASSWORD = process.env.MOCK_PASSWORD || '123456'
 const HUMAN = process.env.MOCK_USER || 'huy'
-const BOTS = ['bot_an', 'bot_binh', 'bot_chi']
-const SEATS = { [HUMAN]: 1, bot_an: 3, bot_binh: 5, bot_chi: 7 }
+const BOTS = ['botan', 'botbinh', 'botchi']
+const SEATS = { [HUMAN]: 1, botan: 3, botbinh: 5, botchi: 7 }
 const BALANCE = 200
 
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API)) {
