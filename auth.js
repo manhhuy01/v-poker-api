@@ -1,9 +1,15 @@
 const tokenCache = require('./tokenCache')
 const db = require('./db')
 
+// Cùng luật với form đăng ký ở frontend. Chỉ áp khi tạo tài khoản mới, không áp khi đăng
+// nhập để tài khoản cũ vẫn vào được.
+const USER_NAME_PATTERN = /^[0-9a-z,]{1,32}$/
+
+const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0
+
 const login = async (req, res) => {
   const { userName, password } = req.body;
-  if (!userName || !password) {
+  if (!isNonEmptyString(userName) || !isNonEmptyString(password)) {
     res.status(400)
     return res.send('err')
   }
@@ -13,8 +19,7 @@ const login = async (req, res) => {
     return res.send({ error })
   } else {
     return res.send({ 
-      token: data.token,
-      
+      token: tokenCache.createToken(data.userName),
     })
   }
 }
@@ -22,11 +27,16 @@ const login = async (req, res) => {
 const register = async (req, res) => {
   // validate
   const { userName, password } = req.body;
-  if (!userName || !password) {
+  if (!isNonEmptyString(userName) || !isNonEmptyString(password)) {
     res.status(400)
     return res.send('err')
   }
   
+  if (!USER_NAME_PATTERN.test(userName)) {
+    res.status(400)
+    return res.send({ error: 'Tên đăng nhập chỉ gồm chữ thường không dấu và số, tối đa 32 ký tự' })
+  }
+
   let result = await db.createUser({ userName, password });
   if (result.error) {
     res.status(400)
@@ -37,7 +47,7 @@ const register = async (req, res) => {
         return res.send(JSON.stringify({ error: 'lỗi qq gì rồi ' }))
     }
   } else {
-    return res.send({ token: result.token })
+    return res.send({ token: tokenCache.createToken(userName) })
   }
 }
 
@@ -55,9 +65,10 @@ const decryptToken = async (req, res, next) => {
   
   try {
     let userStr = tokenCache.decryptToken(token);
-    if(!userStr) next();
-    req.user = {
-      userName: userStr,
+    if (userStr) {
+      req.user = {
+        userName: userStr,
+      }
     }
     next()
   } catch(err){
@@ -67,6 +78,12 @@ const decryptToken = async (req, res, next) => {
   // console.log(token, encryptor.decrypt(token))
  
 
+}
+
+// Dùng sau decryptToken cho route bắt buộc đăng nhập.
+const requireUser = (req, res, next) => {
+  if (!req.user) return res.sendStatus(401)
+  next()
 }
 
 const getInfo = async (req, res) => {
@@ -92,5 +109,6 @@ module.exports = {
   login,
   register,
   decryptToken,
+  requireUser,
   getInfo
 }

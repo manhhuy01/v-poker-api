@@ -1,7 +1,5 @@
 const { Pool } = require('pg')
 const bcrypt = require('bcrypt');
-const Cryptr = require('cryptr');
-const cryptr = new Cryptr('manhhuy-v-poker-keys');
 const saltRounds = 10;
 
 // Ưu tiên DATABASE_URL (connection string kiểu Neon/Supabase/Postgres khác) nếu có;
@@ -86,18 +84,16 @@ const createUser = async ({ userName, password }) => {
   const client = new PooledClient()
   await client.connect();
   let error = null;
-  let token;
   try {
-    token = cryptr.encrypt(userName);
     let hashPw = bcrypt.hashSync(password, saltRounds);
-    const res = await client.query("Insert into accounts (username, password, token) values ($1, $2, $3)", [userName, hashPw, token]);
+    const res = await client.query("Insert into accounts (username, password) values ($1, $2)", [userName, hashPw]);
   } catch (err) {
     console.log(err)
     error = err;
   } finally {
     await client.end();
   }
-  return { error, token };
+  return { error };
 }
 
 const getUser = async ({ userName, password }) => {
@@ -112,7 +108,6 @@ const getUser = async ({ userName, password }) => {
           error,
           data: {
             userName: res.rows[0].username,
-            token: res.rows[0].token
           }
         }
       } else {
