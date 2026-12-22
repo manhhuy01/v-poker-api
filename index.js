@@ -13,6 +13,7 @@ const recap = require('./recap')
 
 const cors = require('cors');
 const socket = require('./socket');
+const { runPlayerAction } = require('./playerAction');
 const { corsOptions } = require('./corsConfig');
 
 
@@ -170,18 +171,15 @@ app.post('/game/preFlop', auth.decryptToken, game.authDealer, (req, res) => {
   return res.send({ error: rs.error })
 })
 
-app.post('/player/action', auth.decryptToken, (req, res, next) => {
+// Cùng xử lý với event socket 'playerAction' (socket.js); giữ lại cho client cũ, cho lúc
+// client chuyển về REST và làm đường dự phòng khi socket không phản hồi.
+app.post('/player/action', auth.decryptToken, (req, res) => {
   if (!req?.user) {
     return res.sendStatus(401);
   }
-  let rs = game.playerAction({ ...req.body, userName: req.user.userName })
-  socket.updateAllPlayer();
-  if (rs.error){
-    res.status(400)
-    return res.send({ error: rs.error })
-  } 
-  res.send({})
-  next();
+  const rs = runPlayerAction({ userName: req.user.userName, payload: req.body })
+  socket.publishPlayerAction(rs);
+  return res.status(rs.status).send(rs.body)
 })
 
 app.post('/game/reset', auth.decryptToken, game.authDealer, async (req, res) => {
@@ -236,3 +234,5 @@ app.use(notification)
 
 
 http.listen(PORT, () => console.log(`Listening on ${PORT}`));
+
+module.exports = http;
