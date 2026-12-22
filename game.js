@@ -87,6 +87,12 @@ const getData = () => data;
 // startedAt, deadline, timeoutSec } được gửi cho client qua state. seq tăng dần qua mọi
 // lượt nên timer cũ (seq khác) bắn trễ sẽ không action nhầm lượt mới.
 let turnSeq = 0;
+// data.table.turnId: mã của "lượt" đang chờ, đổi mỗi khi tới lượt người khác và khi hết ván
+// (kể cả lúc tắt timer). Client gửi kèm action để server bỏ action của lượt đã qua.
+// Có tiền tố theo process để mã cũ không trùng lại sau khi server restart.
+const TURN_ID_PREFIX = Date.now().toString(36);
+let turnIdCounter = 0;
+const nextTurnId = () => `${TURN_ID_PREFIX}-${++turnIdCounter}`;
 let turnTimeoutHandle = null;
 let onAutoAction = null;
 
@@ -118,6 +124,7 @@ const getAutoActionType = (position) => {
 // Gọi mỗi khi có người được set isThinking = true (tới lượt).
 const startTurn = (position, now = Date.now()) => {
   clearTurnTimer();
+  data.table.turnId = nextTurnId();
   const timeoutSec = +data.table.turnTimeoutSec || 0;
   const userName = data.position[position]?.user?.userName;
   if (!timeoutSec || !userName) return;
@@ -940,6 +947,7 @@ const finish = ({ isShowDown = true }) => {
   })
 
   clearTurnTimer();
+  data.table.turnId = nextTurnId();
   data.table.finish = true;
   data.table.isShowDown = isShowDown;
   data.table.pot = [

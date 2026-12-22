@@ -3,6 +3,7 @@ const game = require('./game')
 const chat = require('./chat')
 const charm = require('./charm')
 const db = require('./db')
+const { runPlayerAction } = require('./playerAction')
 const utils = require('./utils.js')
 const { socketCorsOptions } = require('./corsConfig')
 let io
@@ -124,6 +125,13 @@ const notifyToAllPlayer = (data) => {
   io.to(defaultRoom).emit('notification', data)
 }
 
+// Sau một action (REST hoặc socket): gửi state mới cho cả bàn, và báo âm thanh nếu thành công.
+// Action trùng/của lượt đã qua không đổi gì nên không gửi lại.
+const publishPlayerAction = ({ broadcast, notify, type, userName }) => {
+  if (broadcast) updateAllPlayer();
+  if (notify) notifyToAllPlayer({ id: Math.random(), action: type, userName });
+}
+
 const init = (http) => {
   io = require('socket.io')(http, {
     cors: socketCorsOptions,
@@ -144,8 +152,11 @@ const init = (http) => {
     try {
       const token = socket.handshake.query.token;
       let userName;
+      // Danh tính dùng cho action: nguyên chuỗi trong token, giống hệt REST (auth.decryptToken).
+      let actionUserName;
       try {
-        userName = (tokenCache.decryptToken(token) || '').split('|')[0]
+        actionUserName = tokenCache.decryptToken(token) || ''
+        userName = actionUserName.split('|')[0]
       } catch (err) {
         userName = undefined;
       }
@@ -157,6 +168,18 @@ const init = (http) => {
         socket.disconnect(true);
         return;
       }
+
+      // Người chơi action qua socket, trả kết quả bằng ack { status, error? } (cùng nội dung
+      // với REST). Ack gửi trước khi broadcast để người bấm nhận phản hồi sớm nhất.
+      // Đăng ký trước khi chờ DB, rồi báo 'actionReady' để client biết server này nhận action
+      // qua socket (server cũ không gửi -> client dùng REST).
+      socket.on('playerAction', (payload, ack) => {
+        const rs = runPlayerAction({ userName: actionUserName, payload })
+        if (typeof ack === 'function') ack({ status: rs.status, ...rs.body })
+        publishPlayerAction(rs)
+      })
+      socket.emit('actionReady')
+
       let info = await db.getInfoAccount({ userName })
       socket.join(defaultRoom)
       socket.join(userName);
@@ -199,5 +222,6 @@ module.exports = {
   init,
   updateGame,
   updateAllPlayer,
+  publishPlayerAction,
   notifyToAllPlayer,
 }
