@@ -28,10 +28,18 @@ const initTable = {
   actions: [],
 }
 
-// Hẹn giờ lượt chơi (turn timer): mặc định bật, 60 giây/lượt.
+// Hẹn giờ lượt chơi (turn timer): mặc định bật, setting 60 giây/lượt.
 const DEFAULT_TURN_TIMEOUT_SEC = 60;
 const MIN_TURN_TIMEOUT_SEC = 5;
 const MAX_TURN_TIMEOUT_SEC = 300;
+// Số giây cộng thêm vào setting theo vòng (vòng sau cần nghĩ lâu hơn). Tính so với setting,
+// không cộng dồn qua các vòng: setting 60 -> 65 / 70 / 75 / 80.
+const STREET_EXTRA_SEC = {
+  preFlop: 5,
+  flop: 10,
+  turn: 15,
+  river: 20,
+};
 
 let data = {
   setting: {
@@ -123,9 +131,12 @@ const getData = () => data;
 
 // ===== Turn timer =====
 // Cấu hình timer được chốt vào data.table.turnTimeoutSec lúc bắt đầu ván (0 = tắt),
-// đổi setting giữa ván không ảnh hưởng ván đang chơi.
+// đổi setting giữa ván không ảnh hưởng ván đang chơi. Thời gian thực tế của một lượt =
+// turnTimeoutSec + STREET_EXTRA_SEC của vòng hiện tại (được phép vượt MAX_TURN_TIMEOUT_SEC,
+// vì mức đó chỉ giới hạn setting).
 // Mỗi lần tới lượt một người, data.table.turnTimer = { seq, position, userName,
-// startedAt, deadline, timeoutSec } được gửi cho client qua state. seq tăng dần qua mọi
+// startedAt, deadline, timeoutSec } được gửi cho client qua state, timeoutSec là tổng số giây
+// thực tế của lượt (đã cộng thêm theo vòng). seq tăng dần qua mọi
 // lượt nên timer cũ (seq khác) bắn trễ sẽ không action nhầm lượt mới.
 let turnSeq = 0;
 // data.table.turnId: mã của "lượt" đang chờ, đổi mỗi khi tới lượt người khác và khi hết ván
@@ -144,6 +155,19 @@ const getHandTurnTimeoutSec = (setting = {}) => {
   const sec = Math.round(+setting.turnTimeoutSec);
   if (!sec || Number.isNaN(sec)) return DEFAULT_TURN_TIMEOUT_SEC;
   return Math.min(MAX_TURN_TIMEOUT_SEC, Math.max(MIN_TURN_TIMEOUT_SEC, sec));
+};
+
+const getCurrentStreet = () => {
+  if (data.table.river) return 'river';
+  if (data.table.turn) return 'turn';
+  if (data.table.flop) return 'flop';
+  return 'preFlop';
+};
+
+// Tổng số giây cho một lượt ở vòng hiện tại, 0 = timer tắt.
+const getTurnTotalSec = () => {
+  const baseSec = +data.table.turnTimeoutSec || 0;
+  return baseSec ? baseSec + STREET_EXTRA_SEC[getCurrentStreet()] : 0;
 };
 
 const clearTurnTimer = () => {
@@ -166,7 +190,7 @@ const getAutoActionType = (position) => {
 const startTurn = (position, now = Date.now()) => {
   clearTurnTimer();
   data.table.turnId = nextTurnId();
-  const timeoutSec = +data.table.turnTimeoutSec || 0;
+  const timeoutSec = getTurnTotalSec();
   const userName = data.position[position]?.user?.userName;
   if (!timeoutSec || !userName) return;
   const seq = ++turnSeq;
@@ -1474,4 +1498,5 @@ module.exports = {
   getHandTurnTimeoutSec,
   clearTurnTimer,
   DEFAULT_TURN_TIMEOUT_SEC,
+  STREET_EXTRA_SEC,
 }
