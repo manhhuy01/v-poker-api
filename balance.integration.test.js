@@ -334,6 +334,87 @@ suite('số dư và report với Postgres thật', () => {
     })
   })
 
+  describe('hạng ở trang report', () => {
+    const DAY = 24 * 3600 * 1000
+    const ids = {}
+    const logs = (who, query) => request('GET', `/report/game-logs/${ids[who]}?${query}&rank=1`, undefined, tokens[who])
+    const rankOf = async (who, days = 7) => (await logs(who, `days=${days}`)).rank.rows.map((r) => [r.rank, r.userName, r.net, r.isMe])
+    const addLog = (who, amount, type, at) => sql.query(
+      'INSERT INTO game_log (user_id, amount, type, balance_after, created_at) VALUES ($1, $2, $3, 0, $4)', [ids[who], amount, type, new Date(at)]
+    )
+    const clear = () => require('./ranking').invalidate() // test ghi thẳng vào DB, không qua game.js
+
+    beforeAll(async () => {
+      for (const r of await rows('SELECT id, username FROM accounts')) ids[r.username] = r.id
+    })
+    beforeEach(clear)
+    afterAll(clear)
+
+    test('lưu ván xong thì hạng đổi ngay, bằng tổng lịch sử', async () => {
+      expect(await rankOf('a')).toEqual([])
+      const expected = await playHand()
+      expect(await rankOf('a')).toEqual([]) // chưa dọn bàn thì chưa vào DB
+      await post('/game/reset')
+      const [win, lose] = expected.a > expected.b ? ['a', 'b'] : ['b', 'a']
+      const net = expected[win] - 100
+      expect(await rankOf('a')).toEqual([[1, win, net, win === 'a'], [2, lose, -net, lose === 'a']])
+    })
+
+    test('đứt kết nối sau COMMIT: hạng vẫn tính cả ván đó', async () => {
+      await playHand()
+      expect(await rankOf('a')).toEqual([])
+      setMode('loseCommit')
+      expect((await post('/game/reset')).status).toBe(500)
+      setMode('ok')
+      expect(await rankOf('a')).toHaveLength(2)
+      await post('/game/reset')
+      expect(await rankOf('a')).toHaveLength(2)
+    }, 15000)
+
+    test('hơn 100 ván: dòng mới nhất bằng lợi nhuận ở bảng hạng, các trang nối tiếp nhau, đúng cả 3 kỳ', async () => {
+      await sql.query(`
+        INSERT INTO game_log (user_id, amount, type, balance_after, created_at)
+        SELECT $1, 1 + (i * 7) % 23, CASE WHEN i % 3 = 0 THEN 'lose' ELSE 'win' END, 0, NOW() - i * INTERVAL '6 hours'
+        FROM generate_series(1, 1600) i`, [ids.a])
+      const total = async (days) => +(await rows(`
+        SELECT SUM(CASE WHEN type = 'win' THEN amount ELSE -amount END) AS s FROM game_log
+        WHERE user_id = ${ids.a} AND created_at >= NOW() - INTERVAL '${days}'`))[0].s
+      for (const [days, interval] of [[7, '7 days'], [30, '30 days'], [365, '1 year']]) {
+        const p1 = await logs('a', `days=${days}&page=1&limit=100`)
+        expect(p1.rank).toMatchObject({ days, totalPlayers: 1, rows: [{ rank: 1, net: await total(interval), isMe: true }] })
+        expect(+p1.data[0].cumulative_profit).toBe(p1.rank.rows[0].net)
+      }
+      const [p1, p2] = [await logs('a', 'days=30&page=1&limit=100'), await logs('a', 'days=30&page=2&limit=100')]
+      const signed = (r) => (r.type === 'lose' ? -r.amount : +r.amount)
+      const oldest = p1.data[99]
+      expect(p2.data[0].cumulative_profit * 1).toBe(oldest.cumulative_profit - signed(oldest))
+      expect(p2.data[p2.data.length - 1].cumulative_profit * 1).toBe(signed(p2.data[p2.data.length - 1]))
+    })
+
+    test('ván cũ ra khỏi kỳ khi không có ván mới: hạng của mọi người vẫn đúng', async () => {
+      await addLog('a', 10, 'win', Date.now() - DAY)
+      await addLog('b', 5, 'win', Date.now() - DAY)
+      await addLog('b', 50, 'win', Date.now() - 7 * DAY + 1500) // 1,5 giây nữa ra khỏi kỳ 7 ngày
+      expect((await rankOf('a')).map((r) => r[1])).toEqual(['b', 'a'])
+      await new Promise((r) => setTimeout(r, 1600))
+      expect(await rankOf('a')).toEqual([[1, 'a', 10, true], [2, 'b', 5, false]])
+      expect(await rankOf('a', 30)).toEqual([[1, 'b', 55, false], [2, 'a', 10, true]])
+    })
+
+    test('game_log của tài khoản không còn tồn tại không được xếp hạng', async () => {
+      await sql.query("INSERT INTO game_log (user_id, amount, type) VALUES (999999, 1000, 'win')")
+      await addLog('a', 10, 'win', Date.now())
+      expect(await rankOf('a')).toEqual([[1, 'a', 10, true]])
+      expect((await require('./db').getRankingRows()).data).toHaveLength(1)
+    })
+
+    test('tab Tổng hợp trả id để mở đúng lịch sử của từng người', async () => {
+      await playHand()
+      await post('/game/reset')
+      expect((await report()).map((r) => [r.username, r.id])).toEqual(['a', 'b'].map((who) => [who, ids[who]]))
+    })
+  })
+
   test('người vào phòng lúc DB lỗi: tự kết nối lại, không bị ghi đè số dư', async () => {
     await sql.query("UPDATE accounts SET balance = 77 WHERE username = 'late'")
     setMode('down')

@@ -1,5 +1,6 @@
 const utils = require('./utils')
 const db = require('./db')
+const ranking = require('./ranking')
 const { getPositionNames } = require('./positions')
 
 const initCards = [
@@ -122,6 +123,20 @@ const saveThenApply = async (write, apply) => {
   apply();
   return {};
 };
+
+// Lưu kết quả ván. Bảng hạng tính lại sau lần ghi (kể cả khi chưa rõ DB đã ghi hay chưa) và sau
+// khi xác nhận được là đã ghi.
+const saveHand = (hand, apply) => saveThenApply(
+  async () => {
+    const rs = await db.saveHandResult(hand);
+    ranking.invalidate();
+    return rs;
+  },
+  () => {
+    ranking.invalidate();
+    apply();
+  }
+);
 
 const setData = (d) => {
   clearTurnTimer();
@@ -488,10 +503,8 @@ const leaveSeat = async ({ userName }) => {
     // được gom và tiền thắng.
     const balance = user.accBalance + (playerPosition.winBalance || 0) +
       (playerPosition.isFold ? 0 : (playerPosition.betBalance || 0));
-    return saveThenApply(
-      () => db.saveHandResult({
-        players: [{ userName, startBalance: user.startBalance, balance, isPlaying: true }],
-      }),
+    return saveHand(
+      { players: [{ userName, startBalance: user.startBalance, balance, isPlaying: true }] },
       () => {
         // betBalance đọc lại lúc này: ván có thể đã gom pot trong lúc chờ DB.
         const currentPot = data.table.pot[data.table.pot.length - 1];
@@ -1340,8 +1353,8 @@ const reset = () => {
         isPlaying: !!isPlaying,
       });
     })
-    return saveThenApply(
-      () => db.saveHandResult({ players, pokerLog: JSON.parse(JSON.stringify(data)) }),
+    return saveHand(
+      { players, pokerLog: JSON.parse(JSON.stringify(data)) },
       () => clearTable(balances)
     );
   });
