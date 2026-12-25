@@ -377,6 +377,7 @@ const getSummaryReport = async () => {
           GROUP BY g.user_id
       )
       SELECT 
+          a.id as "id",
           a.username as "username",
           COALESCE(t.total_deposit, 0) as "totalDeposit",
           COALESCE(t.total_withdraw, 0) as "totalWithdraw",
@@ -398,6 +399,8 @@ const getSummaryReport = async () => {
   return { error, data };
 }
 
+// cumulative_profit: lời/lỗ cộng dồn từ đầu kỳ tới hết ván đó, tính trước LIMIT/OFFSET nên
+// đúng ở mọi trang.
 const getUserGameLogs = async ({ userId, days, limit, offset }) => {
   const client = new PooledClient()
   await client.connect();
@@ -409,16 +412,58 @@ const getUserGameLogs = async ({ userId, days, limit, offset }) => {
     if (days === 30) interval = '30 days';
     
     const query = `
-      SELECT id, amount, type, balance_after, poker_log_id, created_at
+      SELECT id, amount, type, balance_after, poker_log_id, created_at,
+        SUM(CASE WHEN type = 'lose' THEN -amount ELSE amount END)
+          OVER (ORDER BY created_at, id ROWS UNBOUNDED PRECEDING) AS cumulative_profit
       FROM game_log
       WHERE user_id = $1 AND created_at >= NOW() - INTERVAL '${interval}'
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, id DESC
       LIMIT $2 OFFSET $3
     `;
     const res = await client.query(query, [userId, limit, offset]);
     data = res.rows;
   } catch (err) {
     console.log('getUserGameLogs error:', err)
+    error = err;
+  } finally {
+    await client.end();
+  }
+  return { error, data };
+}
+
+// Lợi nhuận của mọi người chơi trong cả 3 kỳ của trang report, cùng công thức và cùng mốc thời
+// gian với getUserGameLogs. Xem ranking.js.
+// expires_in_ms: sau bao lâu thì ván cũ nhất của một kỳ trôi ra khỏi kỳ đó.
+const getRankingRows = async () => {
+  const client = new PooledClient()
+  let error = null;
+  let data = [];
+  try {
+    await client.connect();
+    const res = await client.query(`
+      SELECT a.id, a.username,
+        COALESCE(SUM(s.v) FILTER (WHERE s.created_at >= NOW() - INTERVAL '7 days'), 0) AS net_7,
+        COUNT(*) FILTER (WHERE s.created_at >= NOW() - INTERVAL '7 days') AS hands_7,
+        COALESCE(SUM(s.v) FILTER (WHERE s.created_at >= NOW() - INTERVAL '30 days'), 0) AS net_30,
+        COUNT(*) FILTER (WHERE s.created_at >= NOW() - INTERVAL '30 days') AS hands_30,
+        SUM(s.v) AS net_365,
+        COUNT(*) AS hands_365,
+        EXTRACT(EPOCH FROM LEAST(
+          MIN(s.created_at) FILTER (WHERE s.created_at >= NOW() - INTERVAL '7 days') + INTERVAL '7 days',
+          MIN(s.created_at) FILTER (WHERE s.created_at >= NOW() - INTERVAL '30 days') + INTERVAL '30 days',
+          MIN(s.created_at) + INTERVAL '1 year'
+        ) - NOW()) * 1000 AS expires_in_ms
+      FROM (
+        SELECT user_id, created_at, CASE WHEN type = 'lose' THEN -amount ELSE amount END AS v
+        FROM game_log
+        WHERE created_at >= NOW() - INTERVAL '1 year'
+      ) s
+      JOIN accounts a ON a.id = s.user_id
+      GROUP BY a.id, a.username
+    `);
+    data = res.rows;
+  } catch (err) {
+    console.log('getRankingRows error:', err)
     error = err;
   } finally {
     await client.end();
@@ -626,6 +671,7 @@ module.exports = {
   saveHandResult,
   getSummaryReport,
   getUserGameLogs,
+  getRankingRows,
   getPokerLogById,
   resetBalanceAllPlayers,
   setBalanceWithLog,
