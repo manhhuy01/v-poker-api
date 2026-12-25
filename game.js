@@ -347,6 +347,8 @@ const getRoomInfo = ({ userName, showDownAt }) => {
       }
       if (showDownAt) {
         delete newData.position[pos].winBalance
+        // cho biết ai thắng nên cũng chờ tới frame cuối như winBalance
+        delete newData.position[pos].isBestHand
 
         // resultCard (kèm analyticCards) được tính với board cuối cùng nên
         // chỉ được lộ khi đã lật đủ bài, tránh lộ turn/river ngay frame đầu.
@@ -984,6 +986,27 @@ const river = () => {
   return setNextDealerAction();
 }
 
+// Những ghế có bài mạnh nhất trong positions (nhiều ghế nếu bằng nhau).
+const findBestHands = (positions) => {
+  let bestHands = [positions[0]];
+  if (positions.length > 1) {
+    positions.forEach(p => {
+      if (p !== bestHands[0]) {
+        let compare = utils.compare({
+          handA: [...data.table.flop, data.table.turn, data.table.river, ...data.position[p].cards],
+          handB: [...data.table.flop, data.table.turn, data.table.river, ...data.position[bestHands[0]].cards],
+        })
+        if (compare > 0) {
+          bestHands = [p]
+        } else if (compare == 0) {
+          bestHands.push(p)
+        }
+      }
+    })
+  }
+  return bestHands;
+}
+
 const finish = ({ isShowDown = true }) => {
 
   if (!data.table.start && isShowDown) {
@@ -1009,27 +1032,18 @@ const finish = ({ isShowDown = true }) => {
   // so bài chia tiền
   if (isShowDown) {
     updateCurrentResultCards();
+    // Đánh dấu bài thắng để client làm tối các lá còn lại. Không suy ra từ winBalance được: người thua vẫn
+    // có winBalance > 0 khi được trả lại phần cược thừa hoặc chỉ thắng side pot.
+    const inShowDown = Object.keys(data.position).filter(p => data.position[p].isPlaying && !data.position[p].isFold && data.position[p].cards?.length);
+    if (inShowDown.length) {
+      findBestHands(inShowDown).forEach(p => { data.position[p].isBestHand = true; });
+    }
   }
 
 
   data.table.pot.forEach(pot => {
     let positions = Object.keys(data.position).filter(p => pot.users.includes(data.position[p].user?.userName) && data.position[p].isPlaying && !data.position[p].isFold);
-    let bestHands = [positions[0]];
-    if (positions.length > 1) {
-      positions.forEach(p => {
-        if (p !== bestHands[0]) {
-          let compare = utils.compare({
-            handA: [...data.table.flop, data.table.turn, data.table.river, ...data.position[p].cards],
-            handB: [...data.table.flop, data.table.turn, data.table.river, ...data.position[bestHands[0]].cards],
-          })
-          if (compare > 0) {
-            bestHands = [p]
-          } else if (compare == 0) {
-            bestHands.push(p)
-          }
-        }
-      })
-    }
+    const bestHands = findBestHands(positions);
     let winBalance = Math.floor(pot.balance / bestHands.length);
     bestHands.forEach(p => {
       data.position[p].winBalance += winBalance;
